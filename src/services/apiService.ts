@@ -1,273 +1,219 @@
 import { Transaction, Category } from '../types';
-
-import { createClient } from '@supabase/supabase-js';
-
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
-const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
-const supabase = createClient(supabaseUrl, supabaseKey);
+import { supabase } from '../lib/supabase';
 
 const API_BASE = '/api';
+export const TOKEN_STORAGE_KEY = 'church_token';
+export const USER_STORAGE_KEY = 'church_user';
 
-function getAuthHeaders(): Record<string, string> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+function getStoredToken(): string | null {
   try {
-    const raw = typeof window !== 'undefined' ? localStorage.getItem('church_user') : null;
-    if (raw) {
-      const u = JSON.parse(raw);
-      if (u.email) headers['x-user-email'] = u.email;
-      if (u.id) headers['x-user-id'] = u.id;
-      if (u.full_name) headers['x-user-name'] = encodeURIComponent(u.full_name);
+    return typeof window !== 'undefined' ? localStorage.getItem(TOKEN_STORAGE_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+function notifyUnauthorized() {
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      localStorage.removeItem(USER_STORAGE_KEY);
+      window.dispatchEvent(new Event('auth:unauthorized'));
     }
-  } catch (e) {}
-  return headers;
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function apiFetch<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  { fallbackError = 'Erro na requisição', skipAuthRedirect = false }: { fallbackError?: string; skipAuthRedirect?: boolean } = {}
+): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+    ...(options.headers as Record<string, string> | undefined),
+  };
+
+  const token = getStoredToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}${endpoint}`, {
+    ...options,
+    headers,
+  });
+
+  if (res.status === 401 && !skipAuthRedirect) {
+    notifyUnauthorized();
+  }
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({ error: fallbackError }));
+    throw new Error(errorData.details || errorData.error || fallbackError);
+  }
+
+  return res.json();
 }
 
 export const apiService = {
   // Transactions
   async getTransactions(): Promise<Transaction[]> {
-    const res = await fetch(`${API_BASE}/transactions`);
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Falha ao buscar transações' }));
-      throw new Error(errorData.details || errorData.error || 'Erro desconhecido ao buscar transações');
-    }
-    return res.json();
+    return apiFetch<Transaction[]>('/transactions', {}, { fallbackError: 'Falha ao buscar transações' });
   },
 
   async createTransaction(data: Partial<Transaction>): Promise<{ success: boolean; id: string }> {
-    const res = await fetch(`${API_BASE}/transactions`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify(data),
-    });
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Falha ao criar transação' }));
-      throw new Error(errorData.details || errorData.error || 'Erro desconhecido ao criar transação');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean; id: string }>(
+      '/transactions',
+      { method: 'POST', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao criar transação' }
+    );
   },
 
   async updateTransaction(id: string, data: Partial<Transaction>): Promise<{ success: boolean }> {
-    const res = await fetch(`${API_BASE}/transactions/${id}`, {
-      method: 'PUT',
-      headers: getAuthHeaders(),
-      body: JSON.stringify(data),
-    });
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Falha ao atualizar transação' }));
-      throw new Error(errorData.details || errorData.error || 'Erro desconhecido ao atualizar transação');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean }>(
+      `/transactions/${id}`,
+      { method: 'PUT', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao atualizar transação' }
+    );
   },
 
   async deleteTransaction(id: string): Promise<{ success: boolean }> {
-    const res = await fetch(`${API_BASE}/transactions/${id}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders(),
-    });
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Falha ao excluir transação' }));
-      throw new Error(errorData.details || errorData.error || 'Erro desconhecido ao excluir transação');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean }>(
+      `/transactions/${id}`,
+      { method: 'DELETE' },
+      { fallbackError: 'Falha ao excluir transação' }
+    );
   },
 
   // Categories
   async getCategories(): Promise<Category[]> {
-    const res = await fetch(`${API_BASE}/categories`);
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Falha ao buscar categorias' }));
-      throw new Error(errorData.details || errorData.error || 'Erro desconhecido ao buscar categorias');
-    }
-    return res.json();
+    return apiFetch<Category[]>('/categories', {}, { fallbackError: 'Falha ao buscar categorias' });
   },
 
   async createCategory(data: Partial<Category>): Promise<{ success: boolean; id: string }> {
-    const res = await fetch(`${API_BASE}/categories`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Falha ao criar categoria' }));
-      throw new Error(errorData.details || errorData.error || 'Erro desconhecido ao criar categoria');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean; id: string }>(
+      '/categories',
+      { method: 'POST', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao criar categoria' }
+    );
   },
-  
+
   async updateCategory(id: string, data: Partial<Category>): Promise<{ success: boolean }> {
-    const res = await fetch(`${API_BASE}/categories/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Falha ao atualizar categoria' }));
-      throw new Error(errorData.details || errorData.error || 'Erro desconhecido ao atualizar categoria');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean }>(
+      `/categories/${id}`,
+      { method: 'PUT', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao atualizar categoria' }
+    );
   },
-  
+
   async deleteCategory(id: string): Promise<{ success: boolean }> {
-    const res = await fetch(`${API_BASE}/categories/${id}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Falha ao excluir categoria' }));
-      throw new Error(errorData.details || errorData.error || 'Erro desconhecido ao excluir categoria');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean }>(
+      `/categories/${id}`,
+      { method: 'DELETE' },
+      { fallbackError: 'Falha ao excluir categoria' }
+    );
   },
 
   async resetCategories(): Promise<{ success: boolean }> {
-    const res = await fetch(`${API_BASE}/reset-categories`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    if (!res.ok) throw new Error('Failed to reset categories');
-    return res.json();
-  },
-
-  async initSheets(): Promise<{ success: boolean }> {
-    const res = await fetch(`${API_BASE}/init-sheets`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    if (!res.ok) throw new Error('Failed to initialize sheets');
-    return res.json();
+    return apiFetch<{ success: boolean }>(
+      '/reset-categories',
+      { method: 'POST' },
+      { fallbackError: 'Falha ao resetar categorias' }
+    );
   },
 
   // Auth
-  async login(credentials: any): Promise<{ success: boolean; user: any }> {
-    const res = await fetch(`${API_BASE}/auth/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(credentials),
-    });
-    
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Erro desconhecido no servidor' }));
-      throw new Error(errorData.error || errorData.details || 'Credenciais inválidas');
-    }
-    return res.json();
+  async login(credentials: { email: string; password: string }): Promise<{ success: boolean; token: string; user: any }> {
+    return apiFetch<{ success: boolean; token: string; user: any }>(
+      '/auth/login',
+      { method: 'POST', body: JSON.stringify(credentials) },
+      { fallbackError: 'Credenciais inválidas', skipAuthRedirect: true }
+    );
   },
 
-  async signup(data: any): Promise<{ success: boolean; user: any }> {
-    const res = await fetch(`${API_BASE}/auth/signup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Erro ao criar conta');
-    }
-    return res.json();
+  async getMe(): Promise<{ success: boolean; user: any }> {
+    return apiFetch<{ success: boolean; user: any }>(
+      '/auth/me',
+      {},
+      { fallbackError: 'Sessão inválida' }
+    );
   },
 
-  async logout(userData?: any): Promise<{ success: boolean }> {
+  async changePassword(currentPassword: string, newPassword: string): Promise<{ success: boolean }> {
+    return apiFetch<{ success: boolean }>(
+      '/auth/change-password',
+      { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) },
+      { fallbackError: 'Erro ao atualizar senha' }
+    );
+  },
+
+  async logout(): Promise<{ success: boolean }> {
     try {
-      const res = await fetch(`${API_BASE}/auth/logout`, {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify(userData || {}),
-      });
-      return res.json();
-    } catch (e) {
+      return await apiFetch<{ success: boolean }>(
+        '/auth/logout',
+        { method: 'POST' },
+        { fallbackError: 'Erro ao encerrar sessão', skipAuthRedirect: true }
+      );
+    } catch {
       return { success: false };
     }
   },
 
-  async logAccess(action: string, details: string): Promise<{ success: boolean }> {
-    try {
-      const raw = typeof window !== 'undefined' ? localStorage.getItem('church_user') : null;
-      const u = raw ? JSON.parse(raw) : {};
-      const res = await fetch(`${API_BASE}/audit-logs`, {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          user_id: u.id || null,
-          user_email: u.email || 'sistema',
-          action,
-          details
-        }),
-      });
-      return res.json();
-    } catch (e) {
-      return { success: false };
-    }
-  },
-
+  // Users (Admin)
   async getUsers(): Promise<any[]> {
-    const res = await fetch(`${API_BASE}/users`);
-    if (!res.ok) throw new Error('Failed to fetch users');
-    return res.json();
+    return apiFetch<any[]>('/users', {}, { fallbackError: 'Falha ao buscar usuários' });
   },
 
   async createUser(data: any): Promise<{ success: boolean; id: string }> {
-    const res = await fetch(`${API_BASE}/users`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Erro ao criar usuário');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean; id: string }>(
+      '/users',
+      { method: 'POST', body: JSON.stringify(data) },
+      { fallbackError: 'Erro ao criar usuário' }
+    );
   },
 
   async deleteUser(id: string): Promise<{ success: boolean }> {
-    const res = await fetch(`${API_BASE}/users/${id}`, {
-      method: 'DELETE',
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Erro ao excluir usuário');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean }>(
+      `/users/${id}`,
+      { method: 'DELETE' },
+      { fallbackError: 'Erro ao excluir usuário' }
+    );
   },
 
   async updateUser(id: string, data: any): Promise<{ success: boolean }> {
-    const res = await fetch(`${API_BASE}/users/${id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    if (!res.ok) {
-      const error = await res.json();
-      throw new Error(error.error || 'Erro ao atualizar usuário');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean }>(
+      `/users/${id}`,
+      { method: 'PUT', body: JSON.stringify(data) },
+      { fallbackError: 'Erro ao atualizar usuário' }
+    );
   },
 
   // Settings
   async getSettings(): Promise<any> {
-    const res = await fetch(`${API_BASE}/settings?t=${Date.now()}`, {
-      cache: 'no-store',
-      headers: { 'Cache-Control': 'no-cache' }
-    });
-    if (!res.ok) return {};
-    return res.json();
+    try {
+      return await apiFetch<any>(
+        `/settings?t=${Date.now()}`,
+        { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } },
+        { fallbackError: 'Falha ao buscar configurações', skipAuthRedirect: true }
+      );
+    } catch {
+      return {};
+    }
   },
 
   async updateSettings(data: any): Promise<{ success: boolean }> {
-    const res = await fetch(`${API_BASE}/settings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Falha ao atualizar configurações' }));
-      throw new Error(errorData.details || errorData.error || 'Erro desconhecido ao atualizar configurações');
-    }
-    return res.json();
+    return apiFetch<{ success: boolean }>(
+      '/settings',
+      { method: 'POST', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao atualizar configurações' }
+    );
   },
 
-  // Audit Logs
+  // Audit Logs (Admin)
   async getAuditLogs(): Promise<any[]> {
-    const res = await fetch(`${API_BASE}/audit-logs`);
-    if (!res.ok) throw new Error('Failed to fetch audit logs');
-    return res.json();
+    return apiFetch<any[]>('/audit-logs', {}, { fallbackError: 'Falha ao buscar logs de auditoria' });
   },
 
   // Storage / Upload
@@ -276,7 +222,7 @@ export const apiService = {
     const fileName = `${Math.random().toString(36).substring(2)}_${Date.now()}.${fileExt}`;
     const filePath = `${path}/${fileName}`;
 
-    const { data, error } = await supabase.storage
+    const { error } = await supabase.storage
       .from('attachments')
       .upload(filePath, file, {
         upsert: true

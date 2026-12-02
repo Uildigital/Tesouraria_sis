@@ -27,7 +27,7 @@ import { toast } from 'sonner';
 type SettingsView = 'menu' | 'org' | 'cats' | 'audit' | 'integrations';
 
 export const Settings: React.FC = () => {
-  const { canEdit } = useAuth();
+  const { profile } = useAuth();
   const { settings, updateSettings: saveGlobalSettings } = useSettings();
   const [activeView, setActiveView] = useState<SettingsView>('menu');
   const [isSaving, setIsSaving] = useState(false);
@@ -42,7 +42,7 @@ export const Settings: React.FC = () => {
     setFiscalYearStart(settings.fiscal_year_start || '12');
   }, [settings]);
 
-  if (!canEdit) {
+  if (profile?.role !== 'admin') {
     return (
       <div className="flex h-[60vh] flex-col items-center justify-center text-center">
         <Shield className="h-16 w-16 text-zinc-200 mb-4" />

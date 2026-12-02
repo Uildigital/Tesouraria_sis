@@ -29,14 +29,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const { signOut, profile } = useAuth();
   const { settings } = useSettings();
   const [showPasswordModal, setShowPasswordModal] = React.useState(false);
+  const [currentPassword, setCurrentPassword] = React.useState('');
   const [newPassword, setNewPassword] = React.useState('');
   const [confirmPassword, setConfirmPassword] = React.useState('');
   const [isSubmitting, setIsSubmitting] = React.useState(false);
 
+  const roleLabel =
+    profile?.role === 'admin'
+      ? 'Administrador'
+      : profile?.role === 'treasurer'
+      ? 'Tesoureiro'
+      : 'Conferente';
+
   const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
-    
+
+    if (!currentPassword) {
+      toast.error('Informe sua senha atual!');
+      return;
+    }
+
     if (newPassword !== confirmPassword) {
       toast.error('As senhas não coincidem!');
       return;
@@ -49,11 +62,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
 
     setIsSubmitting(true);
     try {
-      await apiService.updateUser(profile.id, {
-        password: newPassword
-      });
+      await apiService.changePassword(currentPassword, newPassword);
       toast.success('Senha atualizada com sucesso!');
       setShowPasswordModal(false);
+      setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
     } catch (error: any) {
@@ -140,7 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
               </div>
               <div className="ml-3 overflow-hidden">
                 <p className="truncate text-sm font-medium text-zinc-900">{profile?.full_name}</p>
-                <p className="truncate text-xs text-zinc-500 capitalize">{profile?.role}</p>
+                <p className="truncate text-xs text-zinc-500">{roleLabel}</p>
               </div>
             </div>
             <button
@@ -180,6 +192,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
             </div>
 
             <form onSubmit={handleUpdatePassword} className="space-y-4">
+              <div>
+                <label className="mb-1 block text-[10px] font-bold uppercase tracking-widest text-zinc-400">Senha Atual</label>
+                <input 
+                  type="password" 
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full rounded-2xl border border-zinc-200 bg-zinc-50 px-4 py-3 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-emerald-500/10 transition-all"
+                  placeholder="••••••••"
+                />
+              </div>
+
               <div>
                 <label className="mb-1 block text-[10px] font-bold uppercase tracking-widest text-zinc-400">Nova Senha</label>
                 <input 

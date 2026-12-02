@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Profile } from '../types';
-import { apiService } from '../services/apiService';
+import { apiService, TOKEN_STORAGE_KEY, USER_STORAGE_KEY } from '../services/apiService';
+import { toast } from 'sonner';
 
 interface AuthContextType {
   session: any | null;
@@ -9,10 +10,21 @@ interface AuthContextType {
   loading: boolean;
   canEdit: boolean;
   signOut: () => Promise<void>;
-  signIn: (user: any) => void;
+  signIn: (user: any, token?: string) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+function mapUserToProfile(userData: any): Profile {
+  return {
+    id: userData.id,
+    organization_id: userData.organization_id,
+    email: userData.email,
+    full_name: userData.full_name,
+    role: userData.role,
+    is_active: userData.is_active !== undefined ? userData.is_active : true
+  } as Profile;
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [session, setSession] = useState<any | null>(null);
@@ -22,54 +34,83 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const canEdit = profile?.role === 'admin' || profile?.role === 'treasurer';
 
+  const clearLocalAuth = () => {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(USER_STORAGE_KEY);
+    setSession(null);
+    setUser(null);
+    setProfile(null);
+  };
+
   useEffect(() => {
-    const savedUser = localStorage.getItem('church_user');
-    if (savedUser) {
-      const userData = JSON.parse(savedUser);
-      setSession({ user: userData });
-      setUser(userData);
-      setProfile({
-        id: userData.id,
-        organization_id: userData.organization_id,
-        email: userData.email,
-        full_name: userData.full_name,
-        role: userData.role,
-        is_active: userData.is_active !== undefined ? userData.is_active : true
-      } as Profile);
-    }
-    setLoading(false);
+    let isMounted = true;
+
+    const restoreSession = async () => {
+      const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+      const savedUser = localStorage.getItem(USER_STORAGE_KEY);
+
+      if (!savedToken || !savedUser) {
+        clearLocalAuth();
+        if (isMounted) setLoading(false);
+        return;
+      }
+
+      try {
+        const userData = JSON.parse(savedUser);
+        if (isMounted) {
+          setSession({ user: userData, token: savedToken });
+          setUser(userData);
+          setProfile(mapUserToProfile(userData));
+        }
+
+        // Sincroniza papel e validade da sessão diretamente com o servidor
+        const me = await apiService.getMe();
+        if (isMounted && me?.user) {
+          localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(me.user));
+          setSession({ user: me.user, token: savedToken });
+          setUser(me.user);
+          setProfile(mapUserToProfile(me.user));
+        }
+      } catch {
+        if (isMounted) clearLocalAuth();
+      } finally {
+        if (isMounted) setLoading(false);
+      }
+    };
+
+    restoreSession();
+
+    const handleUnauthorized = () => {
+      clearLocalAuth();
+      toast.error('Sua sessão expirou. Faça login novamente.');
+    };
+
+    window.addEventListener('auth:unauthorized', handleUnauthorized);
+    return () => {
+      isMounted = false;
+      window.removeEventListener('auth:unauthorized', handleUnauthorized);
+    };
   }, []);
 
-  const signIn = (userData: any) => {
-    localStorage.setItem('church_user', JSON.stringify(userData));
-    setSession({ user: userData });
+  const signIn = (userData: any, token?: string) => {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    }
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(userData));
+    setSession({ user: userData, token: token || localStorage.getItem(TOKEN_STORAGE_KEY) });
     setUser(userData);
-    setProfile({
-      id: userData.id,
-      organization_id: userData.organization_id,
-      email: userData.email,
-      full_name: userData.full_name,
-      role: userData.role,
-      is_active: userData.is_active !== undefined ? userData.is_active : true
-    } as Profile);
+    setProfile(mapUserToProfile(userData));
   };
 
   const signOut = async () => {
     try {
       if (user) {
-        await apiService.logout({
-          user_id: user.id,
-          user_email: user.email,
-          full_name: user.full_name
-        });
+        await apiService.logout();
       }
     } catch (e) {
       console.error('Erro ao registrar log de saída:', e);
     }
-    localStorage.removeItem('church_user');
-    setSession(null);
-    setUser(null);
-    setProfile(null);
+    clearLocalAuth();
   };
 
   return (
