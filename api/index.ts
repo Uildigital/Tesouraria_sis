@@ -994,6 +994,17 @@ app.get("/api/settings", async (req, res) => {
       return acc;
     }, {});
 
+    if (authUser) {
+      const [reconMap, histMap, dedMap] = await Promise.all([
+        fetchReconciliationsMap().catch(() => null),
+        fetchHistoricalTotalsMap().catch(() => null),
+        fetchDeductionsMap().catch(() => null),
+      ]);
+      if (reconMap) settingsObj.reconciliations_data = JSON.stringify(reconMap);
+      if (histMap) settingsObj.historical_totals = JSON.stringify(histMap);
+      if (dedMap) settingsObj.comparative_deductions = JSON.stringify(dedMap);
+    }
+
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.json(settingsObj);
   } catch (error: any) {
@@ -1051,27 +1062,80 @@ app.post("/api/settings", requireAuth, requireRole('admin', 'treasurer'), async 
   }
 });
 
-// --- GRANULAR OPERATIONAL ENDPOINTS (ANTI LOST-UPDATE) ---
+// --- RELATIONAL OPERATIONAL ENDPOINTS (monthly_reconciliations, historical_monthly_totals, third_party_deductions) ---
 
-async function readSettingsJson<T>(key: string, fallback: T): Promise<T> {
+async function fetchReconciliationsMap(): Promise<Record<string, {
+  correnteValue: string;
+  poupancaValue: string;
+  correnteUrl: string;
+  poupancaUrl: string;
+}>> {
   const { data, error } = await supabase
-    .from('settings')
-    .select('value')
-    .eq('key', key)
-    .maybeSingle();
-  if (error || !data?.value) return fallback;
-  try {
-    return typeof data.value === 'string' ? JSON.parse(data.value) : data.value;
-  } catch {
-    return fallback;
+    .from('monthly_reconciliations')
+    .select('year, month, corrente_value, poupanca_value, corrente_url, poupanca_url');
+  if (error) throw error;
+
+  const map: Record<string, { correnteValue: string; poupancaValue: string; correnteUrl: string; poupancaUrl: string }> = {};
+  for (const row of data || []) {
+    map[`${row.year}-${row.month}`] = {
+      correnteValue: row.corrente_value !== null && row.corrente_value !== undefined ? String(row.corrente_value) : '',
+      poupancaValue: row.poupanca_value !== null && row.poupanca_value !== undefined ? String(row.poupanca_value) : '',
+      correnteUrl: row.corrente_url || '',
+      poupancaUrl: row.poupanca_url || ''
+    };
   }
+  return map;
 }
 
-async function writeSettingsJson(key: string, value: unknown): Promise<void> {
-  const { error } = await supabase
-    .from('settings')
-    .upsert({ key, value: JSON.stringify(value) }, { onConflict: 'key' });
+async function fetchHistoricalTotalsMap(): Promise<Record<string, Record<string, { income: number; expense: number }>>> {
+  const { data, error } = await supabase
+    .from('historical_monthly_totals')
+    .select('year, month, income, expense');
   if (error) throw error;
+
+  const map: Record<string, Record<string, { income: number; expense: number }>> = {};
+  for (const row of data || []) {
+    const y = String(row.year);
+    const m = String(row.month);
+    if (!map[y]) map[y] = {};
+    map[y][m] = {
+      income: Number(row.income ?? 0),
+      expense: Number(row.expense ?? 0)
+    };
+  }
+  return map;
+}
+
+async function fetchDeductionsMap(): Promise<Record<string, Array<{
+  id: string;
+  description: string;
+  income: number;
+  expense: number;
+}>>> {
+  const { data, error } = await supabase
+    .from('third_party_deductions')
+    .select('id, fiscal_year, description, income, expense, created_at')
+    .order('created_at', { ascending: true });
+  if (error) throw error;
+
+  const map: Record<string, Array<{ id: string; description: string; income: number; expense: number }>> = {};
+  for (const row of data || []) {
+    const y = String(row.fiscal_year);
+    if (!map[y]) map[y] = [];
+    map[y].push({
+      id: row.id,
+      description: row.description,
+      income: Number(row.income ?? 0),
+      expense: Number(row.expense ?? 0)
+    });
+  }
+  return map;
+}
+
+function parseNullableNumeric(val: string | undefined): number | null {
+  if (!val || val.trim() === '') return null;
+  const num = Number(val.replace(',', '.'));
+  return Number.isFinite(num) ? Number(num.toFixed(2)) : null;
 }
 
 const reconciliationSchema = z.object({
@@ -1094,10 +1158,20 @@ app.put("/api/reconciliations/:year/:month", requireAuth, requireRole('admin', '
       return res.status(400).json({ error: getValidationError(parsed.error) });
     }
 
-    const key = `${year}-${month}`;
-    const current = await readSettingsJson<Record<string, any>>('reconciliations_data', {});
-    current[key] = parsed.data;
-    await writeSettingsJson('reconciliations_data', current);
+    const payload = {
+      year,
+      month,
+      corrente_value: parseNullableNumeric(parsed.data.correnteValue),
+      poupanca_value: parseNullableNumeric(parsed.data.poupancaValue),
+      corrente_url: parsed.data.correnteUrl?.trim() || null,
+      poupanca_url: parsed.data.poupancaUrl?.trim() || null,
+      updated_at: new Date().toISOString()
+    };
+
+    const { error } = await supabase
+      .from('monthly_reconciliations')
+      .upsert(payload, { onConflict: 'year,month' });
+    if (error) throw error;
 
     const authUser = req.authUser!;
     await logAction(
@@ -1106,7 +1180,7 @@ app.put("/api/reconciliations/:year/:month", requireAuth, requireRole('admin', '
       `Por "${authUser.full_name}": Período ${month + 1}/${year}`
     );
 
-    res.json({ success: true, key, data: parsed.data });
+    res.json({ success: true, key: `${year}-${month}`, data: parsed.data });
   } catch (error: any) {
     console.error('Update reconciliation error:', error);
     res.status(500).json({ error: 'Erro ao salvar conferência mensal.' });
@@ -1134,17 +1208,39 @@ app.put("/api/historical-totals/:year", requireAuth, requireRole('admin', 'treas
       return res.status(400).json({ error: getValidationError(parsed.error) });
     }
 
-    const current = await readSettingsJson<Record<string, any>>('historical_totals', {});
-    current[yearStr] = parsed.data.months;
-    if (parsed.data.syncPrevDec && parsed.data.months['12']) {
-      const prevYearKey = String(yearNum - 1);
-      current[prevYearKey] = {
-        ...(current[prevYearKey] || {}),
-        '12': parsed.data.months['12']
-      };
+    const nowIso = new Date().toISOString();
+    const rowsToUpsert: Array<{ year: number; month: number; income: number; expense: number; updated_at: string }> = [];
+
+    for (const [mKey, vals] of Object.entries(parsed.data.months)) {
+      const mNum = Number(mKey);
+      if (!Number.isInteger(mNum) || mNum < 1 || mNum > 12) continue;
+      rowsToUpsert.push({
+        year: yearNum,
+        month: mNum,
+        income: Number(vals.income.toFixed(2)),
+        expense: Number(vals.expense.toFixed(2)),
+        updated_at: nowIso
+      });
     }
 
-    await writeSettingsJson('historical_totals', current);
+    if (parsed.data.syncPrevDec && parsed.data.months['12']) {
+      rowsToUpsert.push({
+        year: yearNum - 1,
+        month: 12,
+        income: Number(parsed.data.months['12'].income.toFixed(2)),
+        expense: Number(parsed.data.months['12'].expense.toFixed(2)),
+        updated_at: nowIso
+      });
+    }
+
+    if (rowsToUpsert.length > 0) {
+      const { error } = await supabase
+        .from('historical_monthly_totals')
+        .upsert(rowsToUpsert, { onConflict: 'year,month' });
+      if (error) throw error;
+    }
+
+    const historical_totals = await fetchHistoricalTotalsMap();
 
     const authUser = req.authUser!;
     await logAction(
@@ -1153,7 +1249,7 @@ app.put("/api/historical-totals/:year", requireAuth, requireRole('admin', 'treas
       `Por "${authUser.full_name}": Exercício ${yearStr}`
     );
 
-    res.json({ success: true, historical_totals: current });
+    res.json({ success: true, historical_totals });
   } catch (error: any) {
     console.error('Update historical totals error:', error);
     res.status(500).json({ error: 'Erro ao salvar totais históricos.' });
@@ -1169,7 +1265,11 @@ const deductionItemSchema = z.object({
 
 app.post("/api/deductions/:year", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
   try {
-    const yearStr = String(req.params.year || '').trim();
+    const yearNum = Number(req.params.year);
+    if (!Number.isInteger(yearNum) || yearNum < 2000 || yearNum > 2100) {
+      return res.status(400).json({ error: 'Ano inválido.' });
+    }
+
     const parsed = deductionItemSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: getValidationError(parsed.error) });
@@ -1182,19 +1282,28 @@ app.post("/api/deductions/:year", requireAuth, requireRole('admin', 'treasurer')
       expense: Number(parsed.data.expense.toFixed(2))
     };
 
-    const current = await readSettingsJson<Record<string, any[]>>('comparative_deductions', {});
-    const yearItems = Array.isArray(current[yearStr]) ? current[yearStr] : [];
-    current[yearStr] = [...yearItems, newItem];
-    await writeSettingsJson('comparative_deductions', current);
+    const { error } = await supabase
+      .from('third_party_deductions')
+      .insert([{
+        id: newItem.id,
+        fiscal_year: yearNum,
+        description: newItem.description,
+        income: newItem.income,
+        expense: newItem.expense,
+        created_at: new Date().toISOString()
+      }]);
+    if (error) throw error;
+
+    const deductions = await fetchDeductionsMap();
 
     const authUser = req.authUser!;
     await logAction(
       authUser.email,
       'Adicionou Repasse de Terceiros',
-      `Por "${authUser.full_name}": Exercício ${yearStr}, Desc: ${newItem.description}`
+      `Por "${authUser.full_name}": Exercício ${yearNum}, Desc: ${newItem.description}`
     );
 
-    res.json({ success: true, item: newItem, deductions: current });
+    res.json({ success: true, item: newItem, deductions });
   } catch (error: any) {
     console.error('Add deduction error:', error);
     res.status(500).json({ error: 'Erro ao adicionar repasse.' });
@@ -1203,22 +1312,29 @@ app.post("/api/deductions/:year", requireAuth, requireRole('admin', 'treasurer')
 
 app.delete("/api/deductions/:year/:id", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
   try {
-    const yearStr = String(req.params.year || '').trim();
+    const yearNum = Number(req.params.year);
     const itemId = String(req.params.id || '').trim();
+    if (!Number.isInteger(yearNum) || !itemId) {
+      return res.status(400).json({ error: 'Parâmetros inválidos.' });
+    }
 
-    const current = await readSettingsJson<Record<string, any[]>>('comparative_deductions', {});
-    const yearItems = Array.isArray(current[yearStr]) ? current[yearStr] : [];
-    current[yearStr] = yearItems.filter((item: any) => String(item.id) !== itemId);
-    await writeSettingsJson('comparative_deductions', current);
+    const { error } = await supabase
+      .from('third_party_deductions')
+      .delete()
+      .eq('id', itemId)
+      .eq('fiscal_year', yearNum);
+    if (error) throw error;
+
+    const deductions = await fetchDeductionsMap();
 
     const authUser = req.authUser!;
     await logAction(
       authUser.email,
       'Removeu Repasse de Terceiros',
-      `Por "${authUser.full_name}": Exercício ${yearStr}, ID: ${itemId}`
+      `Por "${authUser.full_name}": Exercício ${yearNum}, ID: ${itemId}`
     );
 
-    res.json({ success: true, deductions: current });
+    res.json({ success: true, deductions });
   } catch (error: any) {
     console.error('Delete deduction error:', error);
     res.status(500).json({ error: 'Erro ao excluir repasse.' });
@@ -1227,31 +1343,49 @@ app.delete("/api/deductions/:year/:id", requireAuth, requireRole('admin', 'treas
 
 app.put("/api/deductions/:year/sync", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
   try {
-    const yearStr = String(req.params.year || '').trim();
+    const yearNum = Number(req.params.year);
+    if (!Number.isInteger(yearNum) || yearNum < 2000 || yearNum > 2100) {
+      return res.status(400).json({ error: 'Ano inválido.' });
+    }
+
     const parsed = z.object({ items: z.array(deductionItemSchema) }).safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: getValidationError(parsed.error) });
     }
 
-    const sanitizedItems = parsed.data.items.map((item, idx) => ({
-      id: item.id || `auto-dest-${yearStr}-${idx}-${Date.now()}`,
+    const nowIso = new Date().toISOString();
+    const rowsToInsert = parsed.data.items.map((item, idx) => ({
+      id: item.id || `auto-dest-${yearNum}-${idx}-${Date.now()}`,
+      fiscal_year: yearNum,
       description: item.description,
       income: Number(item.income.toFixed(2)),
-      expense: Number(item.expense.toFixed(2))
+      expense: Number(item.expense.toFixed(2)),
+      created_at: nowIso
     }));
 
-    const current = await readSettingsJson<Record<string, any[]>>('comparative_deductions', {});
-    current[yearStr] = sanitizedItems;
-    await writeSettingsJson('comparative_deductions', current);
+    const { error: delError } = await supabase
+      .from('third_party_deductions')
+      .delete()
+      .eq('fiscal_year', yearNum);
+    if (delError) throw delError;
+
+    if (rowsToInsert.length > 0) {
+      const { error: insError } = await supabase
+        .from('third_party_deductions')
+        .insert(rowsToInsert);
+      if (insError) throw insError;
+    }
+
+    const deductions = await fetchDeductionsMap();
 
     const authUser = req.authUser!;
     await logAction(
       authUser.email,
       'Sincronizou Repasses de Terceiros',
-      `Por "${authUser.full_name}": Exercício ${yearStr} (${sanitizedItems.length} itens)`
+      `Por "${authUser.full_name}": Exercício ${yearNum} (${rowsToInsert.length} itens)`
     );
 
-    res.json({ success: true, deductions: current });
+    res.json({ success: true, deductions });
   } catch (error: any) {
     console.error('Sync deductions error:', error);
     res.status(500).json({ error: 'Erro ao sincronizar repasses.' });
