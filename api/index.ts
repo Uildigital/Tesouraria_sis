@@ -68,12 +68,54 @@ function signAuthToken(user: { id: string; email: string; role: string; full_nam
   );
 }
 
+const AUTH_COOKIE_NAME = 'church_auth';
+const IS_PROD_ENV = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+
+function setAuthCookie(res: Response, token: string) {
+  const parts = [
+    `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    'SameSite=Lax',
+    `Max-Age=${12 * 60 * 60}`,
+    ...(IS_PROD_ENV ? ['Secure'] : [])
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearAuthCookie(res: Response) {
+  const parts = [
+    `${AUTH_COOKIE_NAME}=`,
+    'HttpOnly',
+    'Path=/',
+    'SameSite=Lax',
+    'Max-Age=0',
+    ...(IS_PROD_ENV ? ['Secure'] : [])
+  ];
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
 function extractBearerToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
-    return token || null;
+    if (token) return token;
   }
+
+  const cookieHeader = req.headers.cookie;
+  if (typeof cookieHeader === 'string') {
+    const cookies = cookieHeader.split(';');
+    for (const part of cookies) {
+      const idx = part.indexOf('=');
+      if (idx === -1) continue;
+      const name = part.slice(0, idx).trim();
+      if (name === AUTH_COOKIE_NAME) {
+        const val = decodeURIComponent(part.slice(idx + 1).trim());
+        if (val) return val;
+      }
+    }
+  }
+
   return null;
 }
 
@@ -326,6 +368,7 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
 
     const safeUser = sanitizeUser(user);
     const token = signAuthToken(user);
+    setAuthCookie(res, token);
 
     res.json({ success: true, token, user: safeUser });
   } catch (error: any) {
@@ -338,14 +381,17 @@ app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ success: true, user: req.authUser });
 });
 
-app.post("/api/auth/logout", requireAuth, async (req: AuthenticatedRequest, res) => {
+app.post("/api/auth/logout", async (req: Request, res) => {
   try {
-    const user = req.authUser!;
-    await logAction(
-      user.email,
-      'Saída do Sistema (Logout)',
-      `Usuário "${user.full_name}" encerrou a sessão no sistema`
-    );
+    const user = await resolveAuthUserFromRequest(req);
+    clearAuthCookie(res);
+    if (user) {
+      await logAction(
+        user.email,
+        'Saída do Sistema (Logout)',
+        `Usuário "${user.full_name}" encerrou a sessão no sistema`
+      );
+    }
     res.json({ success: true });
   } catch (error: any) {
     console.error('Logout error:', error);
@@ -448,6 +494,7 @@ app.post("/api/auth/signup", loginLimiter, async (req, res) => {
     );
 
     const token = signAuthToken(data);
+    setAuthCookie(res, token);
     res.json({ success: true, token, user: data });
   } catch (error: any) {
     console.error('Signup error:', error);
