@@ -26,7 +26,6 @@
   "include": [
     "src",
     "api",
-    "server",
     "server.ts"
   ],
   "exclude": [

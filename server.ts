@@ -1,4 +1,4 @@
-import app from './server/app';
+import app from './api/index';
 
 const PORT = process.env.PORT || 3001;
 
