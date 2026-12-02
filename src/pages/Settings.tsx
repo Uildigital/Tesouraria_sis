@@ -34,11 +34,13 @@ export const Settings: React.FC = () => {
   
   const [churchName, setChurchName] = useState(settings.app_name);
   const [logoUrl, setLogoUrl] = useState(settings.app_logo);
+  const [logoError, setLogoError] = useState(false);
   const [fiscalYearStart, setFiscalYearStart] = useState(settings.fiscal_year_start || '12');
 
   useEffect(() => {
     setChurchName(settings.app_name);
     setLogoUrl(settings.app_logo);
+    setLogoError(false);
     setFiscalYearStart(settings.fiscal_year_start || '12');
   }, [settings]);
 
@@ -123,27 +125,36 @@ export const Settings: React.FC = () => {
         return;
       }
 
-      // Create CSV header
-      const headers = ['Data', 'Hora', 'Descrição', 'Valor', 'Tipo', 'Conta', 'Categoria', 'Status', 'Observação'];
-      const csvRows = [headers.join(',')];
+      const sanitizeCsvCell = (raw: unknown): string => {
+        let str = String(raw ?? '');
+        // Proteção contra CSV Formula Injection (Excel/Calc)
+        if (/^[=+\-@\t\r]/.test(str)) {
+          str = `'${str}`;
+        }
+        return `"${str.replace(/"/g, '""')}"`;
+      };
 
-      // Add transaction rows
+      // Separador ';' e BOM UTF-8 (\uFEFF) para abertura perfeita no Excel PT-BR
+      const headers = ['Data', 'Hora', 'Descrição', 'Valor', 'Tipo', 'Conta', 'Categoria', 'Status', 'Observação'];
+      const csvRows = [headers.join(';')];
+
       transactions.forEach(t => {
+        const formattedAmount = Number(t.amount || 0).toFixed(2).replace('.', ',');
         const row = [
-          t.date,
-          t.time || '',
-          `"${t.description.replace(/"/g, '""')}"`,
-          t.amount,
-          t.type,
-          t.account,
-          `"${(t as any).category?.name || ''}"`,
-          t.status,
-          `"${(t.observation || '').replace(/"/g, '""')}"`
+          sanitizeCsvCell(t.date),
+          sanitizeCsvCell(t.time || ''),
+          sanitizeCsvCell(t.description),
+          sanitizeCsvCell(formattedAmount),
+          sanitizeCsvCell(t.type === 'income' ? 'Entrada' : 'Saída'),
+          sanitizeCsvCell(t.account || 'Corrente'),
+          sanitizeCsvCell((t as any).category?.name || ''),
+          sanitizeCsvCell(t.status === 'completed' ? 'Conciliado' : 'Pendente'),
+          sanitizeCsvCell(t.observation || '')
         ];
-        csvRows.push(row.join(','));
+        csvRows.push(row.join(';'));
       });
 
-      const csvContent = csvRows.join('\n');
+      const csvContent = '\uFEFF' + csvRows.join('\r\n');
       const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -153,6 +164,7 @@ export const Settings: React.FC = () => {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      URL.revokeObjectURL(url);
       
       toast.success('Dados exportados com sucesso!', {
         description: `${transactions.length} lançamentos processados.`
@@ -274,7 +286,10 @@ export const Settings: React.FC = () => {
                     <input 
                       type="text"
                       value={logoUrl}
-                      onChange={(e) => setLogoUrl(e.target.value)}
+                      onChange={(e) => {
+                        setLogoUrl(e.target.value);
+                        setLogoError(false);
+                      }}
                       placeholder="https://exemplo.com/logo.png"
                       className="w-full rounded-xl border border-zinc-200 bg-zinc-50 py-3 pl-12 pr-4 text-zinc-900 outline-none transition-all focus:border-emerald-500 focus:bg-white focus:ring-4 focus:ring-emerald-500/10"
                     />
@@ -303,15 +318,22 @@ export const Settings: React.FC = () => {
                 {logoUrl && (
                   <div className="mt-4 flex flex-col items-center p-6 rounded-2xl border border-dashed border-zinc-200 bg-zinc-50/50">
                     <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest mb-4">Pré-visualização</p>
-                    <img 
-                      src={logoUrl} 
-                      alt="Logo Preview" 
-                      className="h-24 w-auto object-contain"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = 'https://via.placeholder.com/150?text=Logo+Invalida';
-                        toast.error('URL da logo inválida ou inacessível');
-                      }}
-                    />
+                    {logoError ? (
+                      <div className="flex flex-col items-center gap-2 text-rose-500 py-4">
+                        <ImageIcon className="h-10 w-10 opacity-60" />
+                        <span className="text-xs font-medium">URL da imagem inválida ou inacessível</span>
+                      </div>
+                    ) : (
+                      <img 
+                        src={logoUrl} 
+                        alt="Logo Preview" 
+                        className="h-24 w-auto object-contain"
+                        onError={() => {
+                          setLogoError(true);
+                          toast.error('URL da logo inválida ou inacessível');
+                        }}
+                      />
+                    )}
                   </div>
                 )}
               </div>

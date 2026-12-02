@@ -15,8 +15,8 @@ Atualize este checklist ao concluir cada tarefa, registrando data e commit hash.
 - [x] **2.4 (`P2-01`)** Implementar endpoints granulares anti-Lost-Update (`/api/reconciliations`, `/api/historical-totals`, `/api/deductions`) + script SQL `scripts/migrations/001_structured_tables.sql` *(concluído em 2026-12-02)*
 
 ## 🟡 Sprint 3 — Refatoração, Performance, Testes e Polimento
-- [ ] **3.1 (`P2-03` Bundle)** Implementar `React.lazy`, import dinâmico de `jspdf` e `manualChunks` (chunk principal `< 450 kB`)
-- [ ] **3.2 (`P2-02`)** Modularizar `Reports.tsx` em calculadora pura, serviço de PDF e subcomponentes
-- [ ] **3.3 (`P2-04`)** Limpar dependências mortas/duplicadas em `package.json` e reduzir usos de `any`
-- [ ] **3.4 (`P3-06`)** Configurar Vitest e implementar testes unitários de regras financeiras e RBAC
-- [ ] **3.5 (`P2-06`, `P3-01`..`P3-05`)** Corrigir exportação CSV (UTF-8 BOM + anti CSV Injection), `index.html`, `.env.example`, tradução de perfil na Sidebar e fallback de logo
+- [x] **3.1 (`P2-03` Bundle)** Implementar `React.lazy`, import dinâmico de `jspdf` e `manualChunks` (chunk principal caiu de 1.790 kB para **82 kB**) *(concluído em 2026-12-02)*
+- [x] **3.2 (`P2-02`)** Modularizar `Reports.tsx` extraindo `src/domain/reportsCalculator.ts` e `src/services/pdfExportService.ts` (~600 linhas extraídas) *(concluído em 2026-12-02)*
+- [x] **3.3 (`P2-04`)** Limpar dependências mortas/duplicadas em `package.json` (`@google/genai`, `googleapis`, `google-auth-library`, `motion`) e reorganizar `devDependencies` *(concluído em 2026-12-02)*
+- [x] **3.4 (`P3-06`)** Configurar Vitest (`npm test`) e implementar suíte de 14 testes unitários (`utils`, `finance`, `reportsCalculator`) *(concluído em 2026-12-02)*
+- [x] **3.5 (`P2-06`, `P3-01`..`P3-05`)** Corrigir exportação CSV (UTF-8 BOM + separador `;` + anti CSV Injection), `index.html`, `.env.example`, tradução de perfil na Sidebar e fallback local de logo *(concluído em 2026-12-02)*
