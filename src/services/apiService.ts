@@ -71,6 +71,17 @@ export const apiService = {
     );
   },
 
+  async createTransactionsBatch(
+    items: Array<Partial<Transaction>>,
+    sourceLabel?: string
+  ): Promise<{ success: boolean; count: number; transactions: Transaction[] }> {
+    return apiFetch<{ success: boolean; count: number; transactions: Transaction[] }>(
+      '/transactions/batch',
+      { method: 'POST', body: JSON.stringify({ items, sourceLabel }) },
+      { fallbackError: 'Falha ao importar lançamentos do extrato' }
+    );
+  },
+
   async updateTransaction(id: string, data: Partial<Transaction>): Promise<{ success: boolean }> {
     return apiFetch<{ success: boolean }>(
       `/transactions/${id}`,

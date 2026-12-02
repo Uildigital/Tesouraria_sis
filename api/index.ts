@@ -590,6 +590,62 @@ app.post("/api/transactions", requireAuth, requireRole('admin', 'treasurer'), as
   }
 });
 
+const batchTransactionsSchema = z.object({
+  items: z.array(transactionCreateSchema).min(1, 'Envie ao menos 1 lançamento').max(300, 'Máximo de 300 lançamentos por importação'),
+  sourceLabel: z.string().trim().max(120).optional()
+});
+
+app.post("/api/transactions/batch", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const parsed = batchTransactionsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const authUser = req.authUser!;
+    const rows = parsed.data.items.map((v) => {
+      const row: Record<string, any> = {
+        id: crypto.randomUUID(),
+        date: v.date,
+        time: v.time ?? null,
+        description: v.description,
+        amount: v.amount,
+        type: v.type,
+        category_id: v.category_id,
+        account: v.account,
+        observation: v.observation ?? null,
+        attachment_url: v.attachment_url ?? null,
+        user_id: authUser.id,
+        status: v.status || 'completed'
+      };
+      if (v.organization_id) row.organization_id = v.organization_id;
+      return row;
+    });
+
+    const { data, error } = await supabase
+      .from('transactions')
+      .insert(rows)
+      .select();
+    if (error) throw error;
+
+    const totalCount = data?.length || rows.length;
+    const incomeCount = rows.filter((r) => r.type === 'income').length;
+    const expenseCount = rows.filter((r) => r.type === 'expense').length;
+    const sourceInfo = parsed.data.sourceLabel ? ` (${parsed.data.sourceLabel})` : '';
+
+    await logAction(
+      authUser.email,
+      'Importou Extrato Bancário',
+      `Por "${authUser.full_name}": ${totalCount} lançamentos (${incomeCount} entradas, ${expenseCount} saídas)${sourceInfo}`
+    );
+
+    res.json({ success: true, count: totalCount, transactions: data || rows });
+  } catch (error: any) {
+    console.error('Batch create transactions error:', error);
+    res.status(500).json({ error: 'Erro ao importar lançamentos em lote.' });
+  }
+});
+
 async function handleUpdateTransaction(req: AuthenticatedRequest, res: Response, actionName: string) {
   try {
     const { id } = req.params;

@@ -28,6 +28,7 @@ import { formatCurrency, formatDate, cn, parseAmount } from '../lib/utils';
 import { Transaction, Category, TransactionStatus } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
+import { ImportStatementModal } from '../components/ImportStatementModal';
 
 const transactionSchema = z.object({
   description: z.string().min(3, 'Descrição muito curta'),
@@ -61,6 +62,7 @@ export const Transactions: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuggesting, setIsSuggesting] = useState(false);
   const [showModal, setShowModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [file, setFile] = useState<File | null>(null);
   
@@ -288,9 +290,16 @@ export const Transactions: React.FC = () => {
           <h2 className="font-display text-4xl font-bold tracking-tight text-zinc-900">Lançamentos</h2>
           <p className="mt-1 text-zinc-500">Gerencie entradas e saídas com precisão.</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           {canEdit && (
             <>
+              <button
+                onClick={() => setShowImportModal(true)}
+                className="flex items-center justify-center rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-2.5 text-sm font-bold text-emerald-700 hover:bg-emerald-100 transition-all"
+              >
+                <Upload className="mr-2 h-4 w-4" />
+                Importar Extrato
+              </button>
               <button 
                 onClick={() => {
                   setValue('account', activeAccountTab);
@@ -963,6 +972,24 @@ export const Transactions: React.FC = () => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <ImportStatementModal
+        isOpen={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        defaultAccount={activeAccountTab}
+        categories={categories}
+        existingTransactions={transactions}
+        onImported={(_count, firstDate) => {
+          if (firstDate) {
+            const [y, m] = firstDate.split('-').map(Number);
+            if (y && m) {
+              setSelectedYear(y);
+              setSelectedMonth(m - 1);
+            }
+          }
+          fetchData();
+        }}
+      />
     </motion.div>
   );
 };
