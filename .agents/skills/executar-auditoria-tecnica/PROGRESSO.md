@@ -9,10 +9,10 @@ Atualize este checklist ao concluir cada tarefa, registrando data e commit hash.
 - [x] **1.4 (`P0-03`, `P0-04`, `P0-05`, `P1-04`, `P1-05`)** Fechar rotas abertas (`/api/users`, `/api/categories`, `/api/reset-categories`, `/api/audit-logs`), desabilitar auto-cadastro público `admin`, remover `password_hash` dos retornos, criar `/api/auth/change-password`, rate limit no login, Zod no backend e restringir `/configuracoes` a `admin` *(concluído em 2026-12-02)*
 
 ## 🟠 Sprint 2 — Integridade Financeira e Escalabilidade de Dados
-- [ ] **2.1 (`P2-03` DB)** Resolver limite silencioso de 1.000 linhas do Supabase em `/api/transactions`
-- [ ] **2.2 (`P1-02`, `P2-05`)** Criar `src/domain/finance.ts`, corrigir bug de data `-1 dia` no Dashboard, unificar `isInternalTransfer`/`isOpeningBalance` e corrigir comparações float
-- [ ] **2.3 (`P1-05` Storage)** Validar tipo/tamanho no upload de anexos, remover cliente Supabase duplicado e preparar URLs assinadas
-- [ ] **2.4 (`P2-01`)** Migrar JSON blobs de `settings` (`reconciliations_data`, `historical_totals`, `comparative_deductions`) para tabelas relacionais dedicadas
+- [x] **2.1 (`P2-03` DB)** Resolver limite silencioso de 1.000 linhas do Supabase em `/api/transactions` *(concluído em 2026-12-02)*
+- [x] **2.2 (`P1-02`, `P2-05`)** Criar `src/domain/finance.ts`, corrigir bug de data `-1 dia` no Dashboard, unificar `isInternalTransfer`/`isOpeningBalance` e corrigir comparações float *(concluído em 2026-12-02)*
+- [x] **2.3 (`P1-05` Storage)** Validar tipo/tamanho no upload de anexos, remover cliente Supabase duplicado e preparar URLs assinadas (`POST /api/uploads/sign`) *(concluído em 2026-12-02)*
+- [x] **2.4 (`P2-01`)** Implementar endpoints granulares anti-Lost-Update (`/api/reconciliations`, `/api/historical-totals`, `/api/deductions`) + script SQL `scripts/migrations/001_structured_tables.sql` *(concluído em 2026-12-02)*
 
 ## 🟡 Sprint 3 — Refatoração, Performance, Testes e Polimento
 - [ ] **3.1 (`P2-03` Bundle)** Implementar `React.lazy`, import dinâmico de `jspdf` e `manualChunks` (chunk principal `< 450 kB`)

@@ -216,24 +216,104 @@ export const apiService = {
     return apiFetch<any[]>('/audit-logs', {}, { fallbackError: 'Falha ao buscar logs de auditoria' });
   },
 
-  // Storage / Upload
+  // Granular Operational Endpoints (Anti Lost-Update)
+  async saveReconciliation(
+    year: number,
+    month: number,
+    data: { correnteValue: string; poupancaValue: string; correnteUrl: string; poupancaUrl: string }
+  ): Promise<{ success: boolean }> {
+    return apiFetch<{ success: boolean }>(
+      `/reconciliations/${year}/${month}`,
+      { method: 'PUT', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao salvar conferência mensal' }
+    );
+  },
+
+  async saveHistoricalTotals(
+    year: string,
+    months: Record<string, { income: number; expense: number }>,
+    syncPrevDec: boolean
+  ): Promise<{ success: boolean; historical_totals: Record<string, any> }> {
+    return apiFetch<{ success: boolean; historical_totals: Record<string, any> }>(
+      `/historical-totals/${year}`,
+      { method: 'PUT', body: JSON.stringify({ months, syncPrevDec }) },
+      { fallbackError: 'Falha ao salvar totais históricos' }
+    );
+  },
+
+  async addDeduction(
+    year: string,
+    item: { id?: string; description: string; income: number; expense: number }
+  ): Promise<{ success: boolean; item: any; deductions: Record<string, any[]> }> {
+    return apiFetch<{ success: boolean; item: any; deductions: Record<string, any[]> }>(
+      `/deductions/${year}`,
+      { method: 'POST', body: JSON.stringify(item) },
+      { fallbackError: 'Falha ao salvar dedução' }
+    );
+  },
+
+  async deleteDeduction(
+    year: string,
+    id: string
+  ): Promise<{ success: boolean; deductions: Record<string, any[]> }> {
+    return apiFetch<{ success: boolean; deductions: Record<string, any[]> }>(
+      `/deductions/${year}/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      { fallbackError: 'Falha ao excluir dedução' }
+    );
+  },
+
+  async syncDeductions(
+    year: string,
+    items: Array<{ id?: string; description: string; income: number; expense: number }>
+  ): Promise<{ success: boolean; deductions: Record<string, any[]> }> {
+    return apiFetch<{ success: boolean; deductions: Record<string, any[]> }>(
+      `/deductions/${year}/sync`,
+      { method: 'PUT', body: JSON.stringify({ items }) },
+      { fallbackError: 'Falha ao sincronizar deduções' }
+    );
+  },
+
+  // Storage / Upload Seguro (com Signed Upload URL validada no servidor)
   async uploadFile(file: File, path: string): Promise<string> {
-    const fileExt = file.name.split('.').pop();
-    const fileName = `${Math.random().toString(36).substring(2)}_${Date.now()}.${fileExt}`;
-    const filePath = `${path}/${fileName}`;
+    const allowedMimes = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const maxBytes = 10 * 1024 * 1024; // 10 MB
+
+    if (!allowedMimes.includes(file.type.toLowerCase())) {
+      throw new Error('Tipo de arquivo não permitido. Envie apenas PDF, JPG, PNG ou WEBP.');
+    }
+    if (file.size > maxBytes) {
+      throw new Error('Arquivo muito grande. O limite máximo é de 10 MB.');
+    }
+
+    const signed = await apiFetch<{
+      success: boolean;
+      path: string;
+      token: string;
+      signedUrl: string;
+      publicUrl: string;
+    }>(
+      '/uploads/sign',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type,
+          fileSize: file.size,
+          folder: path
+        })
+      },
+      { fallbackError: 'Falha ao autorizar upload do arquivo' }
+    );
 
     const { error } = await supabase.storage
       .from('attachments')
-      .upload(filePath, file, {
-        upsert: true
+      .uploadToSignedUrl(signed.path, signed.token, file, {
+        contentType: file.type
       });
 
     if (error) throw error;
 
-    const { data: { publicUrl } } = supabase.storage
-      .from('attachments')
-      .getPublicUrl(filePath);
-
-    return publicUrl;
+    return signed.publicUrl;
   }
 };

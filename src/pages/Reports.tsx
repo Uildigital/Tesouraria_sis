@@ -43,6 +43,7 @@ import { apiService } from '../services/apiService';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { formatCurrency, formatDate, cn, parseAmount } from '../lib/utils';
+import { isOpeningBalance, sumAmounts } from '../domain/finance';
 import { Transaction, Category } from '../types';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -250,9 +251,10 @@ export const Reports: React.FC = () => {
 
     setIsSavingDeduction(true);
     try {
-      await apiService.updateSettings({
-        comparative_deductions: JSON.stringify(newDeductions)
-      });
+      const res = await apiService.addDeduction(targetYear, newItem);
+      if (res.deductions) {
+        setDeductions(res.deductions);
+      }
       toast.success(`Dedução salva com sucesso para o exercício de ${targetYear}!`);
     } catch (err) {
       console.error('Erro ao salvar dedução:', err);
@@ -276,9 +278,10 @@ export const Reports: React.FC = () => {
     setDeductions(newDeductions);
 
     try {
-      await apiService.updateSettings({
-        comparative_deductions: JSON.stringify(newDeductions)
-      });
+      const res = await apiService.deleteDeduction(year, id);
+      if (res.deductions) {
+        setDeductions(res.deductions);
+      }
       toast.success('Dedução excluída com sucesso!');
     } catch (err) {
       console.error('Erro ao excluir dedução:', err);
@@ -349,9 +352,10 @@ export const Reports: React.FC = () => {
       };
 
       setDeductions(newDeductions);
-      await apiService.updateSettings({
-        comparative_deductions: JSON.stringify(newDeductions)
-      });
+      const syncRes = await apiService.syncDeductions(targetYear, newItems);
+      if (syncRes.deductions) {
+        setDeductions(syncRes.deductions);
+      }
 
       const totalInc = newItems.reduce((acc, i) => acc + i.income, 0);
       const totalExp = newItems.reduce((acc, i) => acc + i.expense, 0);
@@ -605,11 +609,6 @@ export const Reports: React.FC = () => {
     // Helper to get month totals considering fiscal year prefixes
     const getFiscalTotals = (yearStr: string, histKey: string, monthPrefix: string) => {
       // 1. Procurar nas transações reais pelo prefixo (ignorando saldo anterior/abertura)
-      const isOpeningBalance = (t: Transaction) => {
-        const desc = (t.description || '').toLowerCase();
-        return desc.includes('saldo anterior') || desc.includes('saldo inicial');
-      };
-
       const monthTrans = allTransactions
         .filter(t => !isOpeningBalance(t))
         .filter(t => t.date && t.date.startsWith(monthPrefix));
@@ -619,8 +618,8 @@ export const Reports: React.FC = () => {
       });
 
       if (filteredByAccount.length > 0) {
-        const inc = filteredByAccount.filter(t => t.type === 'income').reduce((acc, t) => acc + parseAmount(t.amount), 0);
-        const exp = filteredByAccount.filter(t => t.type === 'expense').reduce((acc, t) => acc + parseAmount(t.amount), 0);
+        const inc = sumAmounts(filteredByAccount.filter(t => t.type === 'income').map(t => t.amount));
+        const exp = sumAmounts(filteredByAccount.filter(t => t.type === 'expense').map(t => t.amount));
         return { income: inc, expense: exp, fromHistorical: false, count: filteredByAccount.length };
       }
 

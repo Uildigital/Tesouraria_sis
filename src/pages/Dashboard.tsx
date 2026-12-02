@@ -24,7 +24,15 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../contexts/AuthContext';
 import { apiService } from '../services/apiService';
-import { formatCurrency, cn, parseAmount } from '../lib/utils';
+import { formatCurrency, formatDate, cn, parseAmount } from '../lib/utils';
+import {
+  formatYearMonth,
+  getMonthDateRange,
+  isInternalTransfer,
+  isOpeningBalance,
+  sumAmounts,
+  sumSignedTransactions
+} from '../domain/finance';
 import { Transaction } from '../types';
 
 import { useNavigate } from 'react-router-dom';
@@ -54,43 +62,41 @@ export const Dashboard: React.FC = () => {
   const fetchDashboardData = async (month: number, year: number) => {
     setLoading(true);
 
-    const startOfMonthStr = `${year}-${String(month + 1).padStart(2, '0')}-01`;
-    const endOfMonth = new Date(year, month + 1, 0);
-    const endOfMonthStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(endOfMonth.getDate()).padStart(2, '0')}`;
+    const { startDate: startOfMonthStr, endDate: endOfMonthStr } = getMonthDateRange(year, month);
 
     try {
       const transactions = await apiService.getTransactions();
 
       if (transactions) {
-        const previousBalance = transactions
-          .filter(t => t.date && t.date < startOfMonthStr)
-          .reduce((acc, t) => acc + (t.type === 'income' ? parseAmount(t.amount) : -parseAmount(t.amount)), 0);
+        const previousBalance = sumSignedTransactions(
+          transactions.filter(t => t.date && t.date < startOfMonthStr)
+        );
 
-        const currentMonthTransactions = transactions.filter(t => t.date && t.date >= startOfMonthStr && t.date <= endOfMonthStr);
-        
-        // Helper to check if a transaction is an internal transfer
-        const isTransfer = (t: Transaction) => 
-          t.category_id?.startsWith('inc_3_2') || 
-          t.category_id?.startsWith('exp_7');
+        const currentMonthTransactions = transactions.filter(
+          t => t.date && t.date >= startOfMonthStr && t.date <= endOfMonthStr
+        );
 
-        const income = currentMonthTransactions
-          .filter(t => t.type === 'income' && !isTransfer(t))
-          .reduce((acc, t) => acc + parseAmount(t.amount), 0);
-        
-        const expenses = currentMonthTransactions
-          .filter(t => t.type === 'expense' && !isTransfer(t))
-          .reduce((acc, t) => acc + parseAmount(t.amount), 0);
-        
-        const currentBalance = transactions
-          .reduce((acc, t) => acc + (t.type === 'income' ? parseAmount(t.amount) : -parseAmount(t.amount)), 0);
+        const income = sumAmounts(
+          currentMonthTransactions
+            .filter(t => t.type === 'income' && !isInternalTransfer(t) && !isOpeningBalance(t))
+            .map(t => t.amount)
+        );
 
-        const correnteBalance = transactions
-          .filter(t => t.account === 'Corrente' || !t.account)
-          .reduce((acc, t) => acc + (t.type === 'income' ? parseAmount(t.amount) : -parseAmount(t.amount)), 0);
+        const expenses = sumAmounts(
+          currentMonthTransactions
+            .filter(t => t.type === 'expense' && !isInternalTransfer(t) && !isOpeningBalance(t))
+            .map(t => t.amount)
+        );
 
-        const poupancaBalance = transactions
-          .filter(t => t.account === 'Poupança')
-          .reduce((acc, t) => acc + (t.type === 'income' ? parseAmount(t.amount) : -parseAmount(t.amount)), 0);
+        const currentBalance = sumSignedTransactions(transactions);
+
+        const correnteBalance = sumSignedTransactions(
+          transactions.filter(t => t.account === 'Corrente' || !t.account)
+        );
+
+        const poupancaBalance = sumSignedTransactions(
+          transactions.filter(t => t.account === 'Poupança')
+        );
 
         const sortedTransactions = [...transactions].sort((a, b) => {
           const dateA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
@@ -115,16 +121,18 @@ export const Dashboard: React.FC = () => {
         
         for (let i = 5; i >= 0; i--) {
           const d = new Date(year, month - i, 1);
-          const monthStr = d.toISOString().slice(0, 7); // YYYY-MM
+          const monthStr = formatYearMonth(d.getFullYear(), d.getMonth());
           const monthLabel = monthNames[d.getMonth()];
           
-          const monthTransactions = transactions.filter(t => t.date && t.date.startsWith(monthStr));
-          const monthIncome = monthTransactions
-            .filter(t => t.type === 'income')
-            .reduce((acc, t) => acc + parseAmount(t.amount), 0);
-          const monthExpenses = monthTransactions
-            .filter(t => t.type === 'expense')
-            .reduce((acc, t) => acc + parseAmount(t.amount), 0);
+          const monthTransactions = transactions.filter(
+            t => t.date && t.date.startsWith(monthStr) && !isInternalTransfer(t) && !isOpeningBalance(t)
+          );
+          const monthIncome = sumAmounts(
+            monthTransactions.filter(t => t.type === 'income').map(t => t.amount)
+          );
+          const monthExpenses = sumAmounts(
+            monthTransactions.filter(t => t.type === 'expense').map(t => t.amount)
+          );
             
           monthsData.push({
             name: monthLabel,
@@ -403,7 +411,7 @@ export const Dashboard: React.FC = () => {
                       {t.type === 'income' ? '+' : '-'}{formatCurrency(t.amount)}
                     </p>
                     <p className="text-[10px] text-zinc-400">
-                      {new Date(t.date).toLocaleDateString('pt-BR')}
+                      {formatDate(t.date)}
                     </p>
                   </div>
                 </motion.div>

@@ -19,6 +19,7 @@ import { motion } from 'framer-motion';
 import { useAuth } from '../contexts/AuthContext';
 import { apiService } from '../services/apiService';
 import { formatCurrency, formatDate, cn, parseAmount } from '../lib/utils';
+import { getMonthDateRange, isZeroAmount, sumSignedTransactions } from '../domain/finance';
 import { toast } from 'sonner';
 
 const parseAttachments = (url?: string): string[] => {
@@ -77,17 +78,16 @@ export const Reconciliation: React.FC = () => {
       const key = `${selectedYear}-${selectedMonth}`;
       const savedStatement = reconData[key] || { correnteValue: '', poupancaValue: '', correnteUrl: '', poupancaUrl: '' };
 
-      const startOfNextMonth = new Date(selectedYear, selectedMonth + 1, 1);
-      const limitStr = startOfNextMonth.toISOString().split('T')[0];
-      const monthTransactions = transactions.filter((t: any) => t.date < limitStr);
+      const { nextMonthStart: limitStr } = getMonthDateRange(selectedYear, selectedMonth);
+      const monthTransactions = transactions.filter((t: any) => t.date && t.date < limitStr);
 
-      const correnteBalance = monthTransactions
-        .filter((t: any) => t.account === 'Corrente' || !t.account)
-        .reduce((acc: number, t: any) => acc + (t.type === 'income' ? parseAmount(t.amount) : -parseAmount(t.amount)), 0);
+      const correnteBalance = sumSignedTransactions(
+        monthTransactions.filter((t: any) => t.account === 'Corrente' || !t.account)
+      );
 
-      const poupancaBalance = monthTransactions
-        .filter((t: any) => t.account === 'Poupança')
-        .reduce((acc: number, t: any) => acc + (t.type === 'income' ? parseAmount(t.amount) : -parseAmount(t.amount)), 0);
+      const poupancaBalance = sumSignedTransactions(
+        monthTransactions.filter((t: any) => t.account === 'Poupança')
+      );
 
       setSystemStats({ correnteTotal: correnteBalance, poupancaTotal: poupancaBalance });
       setStatementData(savedStatement);
@@ -129,17 +129,7 @@ export const Reconciliation: React.FC = () => {
     }
     setIsSubmitting(true);
     try {
-      const settings = await apiService.getSettings();
-      const reconDataRaw = settings?.reconciliations_data || '{}';
-      let reconData: any = {};
-      try { reconData = JSON.parse(reconDataRaw); } catch (e) {}
-
-      const key = `${selectedYear}-${selectedMonth}`;
-      reconData[key] = statementData;
-
-      await apiService.updateSettings({
-        reconciliations_data: JSON.stringify(reconData)
-      });
+      await apiService.saveReconciliation(selectedYear, selectedMonth, statementData);
 
       const monthNames = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
       toast.success(`Mês de ${monthNames[selectedMonth]} conferido com sucesso!`, {
@@ -155,17 +145,7 @@ export const Reconciliation: React.FC = () => {
   const saveStatementData = async (newData: any) => {
     if (!canEdit) return;
     try {
-      const settings = await apiService.getSettings();
-      const reconDataRaw = settings?.reconciliations_data || '{}';
-      let reconData: any = {};
-      try { reconData = JSON.parse(reconDataRaw); } catch (e) {}
-
-      const key = `${selectedYear}-${selectedMonth}`;
-      reconData[key] = newData;
-
-      await apiService.updateSettings({
-        reconciliations_data: JSON.stringify(reconData)
-      });
+      await apiService.saveReconciliation(selectedYear, selectedMonth, newData);
     } catch (e) {
       console.error("Erro ao salvar automaticamente", e);
     }
@@ -291,9 +271,9 @@ export const Reconciliation: React.FC = () => {
               </div>
               {statementData.correnteValue && (
                 <div className={cn("mt-2 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest px-3 py-1.5 rounded-lg w-fit",
-                  diffCorrente === 0 ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600")}>
-                  {diffCorrente === 0 ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
-                  Diferença: {formatCurrency(diffCorrente)}
+                  isZeroAmount(diffCorrente) ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600")}>
+                  {isZeroAmount(diffCorrente) ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+                  Diferença: {formatCurrency(isZeroAmount(diffCorrente) ? 0 : diffCorrente)}
                 </div>
               )}
             </div>
@@ -315,9 +295,9 @@ export const Reconciliation: React.FC = () => {
               </div>
               {statementData.poupancaValue && (
                 <div className={cn("mt-2 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest px-3 py-1.5 rounded-lg w-fit",
-                  diffPoupanca === 0 ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600")}>
-                  {diffPoupanca === 0 ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
-                  Diferença: {formatCurrency(diffPoupanca)}
+                  isZeroAmount(diffPoupanca) ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600")}>
+                  {isZeroAmount(diffPoupanca) ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+                  Diferença: {formatCurrency(isZeroAmount(diffPoupanca) ? 0 : diffPoupanca)}
                 </div>
               )}
             </div>

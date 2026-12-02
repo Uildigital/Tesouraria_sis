@@ -504,13 +504,41 @@ app.post("/api/auth/signup", loginLimiter, async (req, res) => {
 
 // --- TRANSACTIONS ROUTES ---
 
-app.get("/api/transactions", requireAuth, async (_req, res) => {
+app.get("/api/transactions", requireAuth, async (req, res) => {
   try {
-    const { data: transactions, error } = await supabase
-      .from('transactions')
-      .select('*, category:categories(*)');
-    if (error) throw error;
-    res.json(transactions);
+    const startDate = typeof req.query.startDate === 'string' ? req.query.startDate.trim() : '';
+    const endDate = typeof req.query.endDate === 'string' ? req.query.endDate.trim() : '';
+    const account = typeof req.query.account === 'string' ? req.query.account.trim() : '';
+    const type = typeof req.query.type === 'string' ? req.query.type.trim() : '';
+
+    // Paginação em lotes de 1.000 linhas para superar o limite padrão do PostgREST
+    const PAGE_SIZE = 1000;
+    const allTransactions: any[] = [];
+    let from = 0;
+
+    while (true) {
+      let query = supabase
+        .from('transactions')
+        .select('*, category:categories(*)')
+        .order('date', { ascending: false })
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (startDate) query = query.gte('date', startDate);
+      if (endDate) query = query.lte('date', endDate);
+      if (account && account !== 'all') query = query.eq('account', account);
+      if (type === 'income' || type === 'expense') query = query.eq('type', type);
+
+      const { data: batch, error } = await query;
+      if (error) throw error;
+
+      if (!batch || batch.length === 0) break;
+      allTransactions.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+
+    res.json(allTransactions);
   } catch (error: any) {
     console.error('Get transactions error:', error);
     res.status(500).json({ error: 'Erro ao buscar transações.' });
@@ -1020,6 +1048,272 @@ app.post("/api/settings", requireAuth, requireRole('admin', 'treasurer'), async 
   } catch (error: any) {
     console.error('Update settings error:', error);
     res.status(500).json({ error: 'Erro ao atualizar configurações.' });
+  }
+});
+
+// --- GRANULAR OPERATIONAL ENDPOINTS (ANTI LOST-UPDATE) ---
+
+async function readSettingsJson<T>(key: string, fallback: T): Promise<T> {
+  const { data, error } = await supabase
+    .from('settings')
+    .select('value')
+    .eq('key', key)
+    .maybeSingle();
+  if (error || !data?.value) return fallback;
+  try {
+    return typeof data.value === 'string' ? JSON.parse(data.value) : data.value;
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeSettingsJson(key: string, value: unknown): Promise<void> {
+  const { error } = await supabase
+    .from('settings')
+    .upsert({ key, value: JSON.stringify(value) }, { onConflict: 'key' });
+  if (error) throw error;
+}
+
+const reconciliationSchema = z.object({
+  correnteValue: z.string().optional().default(''),
+  poupancaValue: z.string().optional().default(''),
+  correnteUrl: z.string().optional().default(''),
+  poupancaUrl: z.string().optional().default('')
+});
+
+app.put("/api/reconciliations/:year/:month", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const year = Number(req.params.year);
+    const month = Number(req.params.month);
+    if (!Number.isInteger(year) || year < 2000 || year > 2100 || !Number.isInteger(month) || month < 0 || month > 11) {
+      return res.status(400).json({ error: 'Ano ou mês inválido.' });
+    }
+
+    const parsed = reconciliationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const key = `${year}-${month}`;
+    const current = await readSettingsJson<Record<string, any>>('reconciliations_data', {});
+    current[key] = parsed.data;
+    await writeSettingsJson('reconciliations_data', current);
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Atualizou Conferência Mensal',
+      `Por "${authUser.full_name}": Período ${month + 1}/${year}`
+    );
+
+    res.json({ success: true, key, data: parsed.data });
+  } catch (error: any) {
+    console.error('Update reconciliation error:', error);
+    res.status(500).json({ error: 'Erro ao salvar conferência mensal.' });
+  }
+});
+
+const historicalYearSchema = z.object({
+  months: z.record(z.string(), z.object({
+    income: z.coerce.number().min(0),
+    expense: z.coerce.number().min(0)
+  })),
+  syncPrevDec: z.boolean().optional().default(false)
+});
+
+app.put("/api/historical-totals/:year", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const yearStr = String(req.params.year || '').trim();
+    const yearNum = Number(yearStr);
+    if (!Number.isInteger(yearNum) || yearNum < 2000 || yearNum > 2100) {
+      return res.status(400).json({ error: 'Ano inválido.' });
+    }
+
+    const parsed = historicalYearSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const current = await readSettingsJson<Record<string, any>>('historical_totals', {});
+    current[yearStr] = parsed.data.months;
+    if (parsed.data.syncPrevDec && parsed.data.months['12']) {
+      const prevYearKey = String(yearNum - 1);
+      current[prevYearKey] = {
+        ...(current[prevYearKey] || {}),
+        '12': parsed.data.months['12']
+      };
+    }
+
+    await writeSettingsJson('historical_totals', current);
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Atualizou Totais Históricos',
+      `Por "${authUser.full_name}": Exercício ${yearStr}`
+    );
+
+    res.json({ success: true, historical_totals: current });
+  } catch (error: any) {
+    console.error('Update historical totals error:', error);
+    res.status(500).json({ error: 'Erro ao salvar totais históricos.' });
+  }
+});
+
+const deductionItemSchema = z.object({
+  id: z.string().optional(),
+  description: z.string().trim().min(1, 'Descrição obrigatória').max(500),
+  income: z.coerce.number().min(0).default(0),
+  expense: z.coerce.number().min(0).default(0)
+});
+
+app.post("/api/deductions/:year", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const yearStr = String(req.params.year || '').trim();
+    const parsed = deductionItemSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const newItem = {
+      id: parsed.data.id || crypto.randomUUID(),
+      description: parsed.data.description,
+      income: Number(parsed.data.income.toFixed(2)),
+      expense: Number(parsed.data.expense.toFixed(2))
+    };
+
+    const current = await readSettingsJson<Record<string, any[]>>('comparative_deductions', {});
+    const yearItems = Array.isArray(current[yearStr]) ? current[yearStr] : [];
+    current[yearStr] = [...yearItems, newItem];
+    await writeSettingsJson('comparative_deductions', current);
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Adicionou Repasse de Terceiros',
+      `Por "${authUser.full_name}": Exercício ${yearStr}, Desc: ${newItem.description}`
+    );
+
+    res.json({ success: true, item: newItem, deductions: current });
+  } catch (error: any) {
+    console.error('Add deduction error:', error);
+    res.status(500).json({ error: 'Erro ao adicionar repasse.' });
+  }
+});
+
+app.delete("/api/deductions/:year/:id", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const yearStr = String(req.params.year || '').trim();
+    const itemId = String(req.params.id || '').trim();
+
+    const current = await readSettingsJson<Record<string, any[]>>('comparative_deductions', {});
+    const yearItems = Array.isArray(current[yearStr]) ? current[yearStr] : [];
+    current[yearStr] = yearItems.filter((item: any) => String(item.id) !== itemId);
+    await writeSettingsJson('comparative_deductions', current);
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Removeu Repasse de Terceiros',
+      `Por "${authUser.full_name}": Exercício ${yearStr}, ID: ${itemId}`
+    );
+
+    res.json({ success: true, deductions: current });
+  } catch (error: any) {
+    console.error('Delete deduction error:', error);
+    res.status(500).json({ error: 'Erro ao excluir repasse.' });
+  }
+});
+
+app.put("/api/deductions/:year/sync", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const yearStr = String(req.params.year || '').trim();
+    const parsed = z.object({ items: z.array(deductionItemSchema) }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const sanitizedItems = parsed.data.items.map((item, idx) => ({
+      id: item.id || `auto-dest-${yearStr}-${idx}-${Date.now()}`,
+      description: item.description,
+      income: Number(item.income.toFixed(2)),
+      expense: Number(item.expense.toFixed(2))
+    }));
+
+    const current = await readSettingsJson<Record<string, any[]>>('comparative_deductions', {});
+    current[yearStr] = sanitizedItems;
+    await writeSettingsJson('comparative_deductions', current);
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Sincronizou Repasses de Terceiros',
+      `Por "${authUser.full_name}": Exercício ${yearStr} (${sanitizedItems.length} itens)`
+    );
+
+    res.json({ success: true, deductions: current });
+  } catch (error: any) {
+    console.error('Sync deductions error:', error);
+    res.status(500).json({ error: 'Erro ao sincronizar repasses.' });
+  }
+});
+
+// --- SECURE SIGNED UPLOAD ROUTE ---
+
+const ALLOWED_UPLOAD_MIMES: Record<string, string> = {
+  'application/pdf': 'pdf',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp'
+};
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+
+const signUploadSchema = z.object({
+  fileName: z.string().trim().min(1).max(255),
+  mimeType: z.string().trim().min(1),
+  fileSize: z.coerce.number().int().positive().max(MAX_UPLOAD_BYTES, 'Arquivo excede o limite máximo de 10 MB'),
+  folder: z.string().trim().regex(/^(transactions|reconciliations\/\d{4}\/\d{1,2})$/, 'Pasta de destino não permitida')
+});
+
+app.post("/api/uploads/sign", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const parsed = signUploadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const { mimeType, folder } = parsed.data;
+    const ext = ALLOWED_UPLOAD_MIMES[mimeType.toLowerCase()];
+    if (!ext) {
+      return res.status(400).json({
+        error: 'Tipo de arquivo não permitido. Envie apenas PDF, JPG, PNG ou WEBP.'
+      });
+    }
+
+    const filePath = `${folder}/${crypto.randomUUID()}_${Date.now()}.${ext}`;
+    const { data, error } = await supabase.storage
+      .from('attachments')
+      .createSignedUploadUrl(filePath);
+
+    if (error || !data) {
+      throw error || new Error('Falha ao gerar URL de upload.');
+    }
+
+    const { data: { publicUrl } } = supabase.storage
+      .from('attachments')
+      .getPublicUrl(filePath);
+
+    res.json({
+      success: true,
+      path: data.path,
+      token: data.token,
+      signedUrl: data.signedUrl,
+      publicUrl
+    });
+  } catch (error: any) {
+    console.error('Sign upload error:', error);
+    res.status(500).json({ error: 'Erro ao autorizar upload do arquivo.' });
   }
 });
 

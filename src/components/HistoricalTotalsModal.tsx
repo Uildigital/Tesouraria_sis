@@ -175,23 +175,9 @@ export const HistoricalTotalsModal: React.FC<HistoricalTotalsModalProps> = ({
         };
       });
 
-      const prevYearKey = (Number(selectedYear) - 1).toString();
-      const updatedTotals: Record<string, Record<string, MonthData>> = {
-        ...allHistoricalTotals,
-        [selectedYear]: cleanedYearData as any,
-        ...(isFiscalDec ? {
-          [prevYearKey]: {
-            ...(allHistoricalTotals[prevYearKey] || {}),
-            '12': cleanedYearData['12'] as any
-          }
-        } : {})
-      };
+      const res = await apiService.saveHistoricalTotals(selectedYear, cleanedYearData, isFiscalDec);
 
-      await apiService.updateSettings({
-        historical_totals: JSON.stringify(updatedTotals)
-      });
-
-      setAllHistoricalTotals(updatedTotals);
+      setAllHistoricalTotals(res.historical_totals || allHistoricalTotals);
       toast.success(`Totais históricos do Exercício Fiscal ${selectedYear} salvos com sucesso!`, {
         description: isFiscalDec 
           ? `Período: Dezembro/${Number(selectedYear)-1} a Novembro/${selectedYear}` 
