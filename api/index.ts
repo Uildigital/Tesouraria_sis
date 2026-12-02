@@ -67,6 +67,35 @@ app.get("/api/health", (req, res) => {
   res.json({ status: "ok", backend: "supabase", project: supabaseUrl });
 });
 
+app.get("/api/cron/keep-alive", async (req, res) => {
+  try {
+    const cronSecret = process.env.CRON_SECRET;
+    if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}`) {
+      return res.status(401).json({ error: "Não autorizado" });
+    }
+
+    const startedAt = Date.now();
+    const { data, error } = await supabase
+      .from('settings')
+      .select('key')
+      .limit(1);
+
+    if (error) throw error;
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      status: "ok",
+      database: "active",
+      rows_checked: data?.length ?? 0,
+      latency_ms: Date.now() - startedAt,
+      checked_at: new Date().toISOString()
+    });
+  } catch (error: any) {
+    console.error('Supabase keep-alive error:', error);
+    res.status(500).json({ status: "error", error: error.message });
+  }
+});
+
 app.post("/api/auth/login", async (req, res) => {
   try {
     const { email, password } = req.body;
