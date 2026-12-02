@@ -624,71 +624,136 @@ export async function exportAssemblyPresentationPDF(params: ExportAssemblyPresen
   doc.text('Prestação de Contas Oficial — Assembleia Geral', pageW / 2, 174, { align: 'center' });
 
   // ==========================================
-  // SLIDES 2 e 3 — COMPOSIÇÃO DOS GRUPOS DE DESPESAS
+  // SLIDES 2 e 3 — COMPOSIÇÃO DOS GRUPOS DE DESPESAS (LAYOUT FLUIDO EM 2 COLUNAS)
   // ==========================================
-  const groupsPerSlide = 4;
-  for (let startIdx = 0; startIdx < expenseGroups.length; startIdx += groupsPerSlide) {
-    doc.addPage();
-    drawCornerLogo(44, 32);
+  const colX = [18, 156];
+  const colWidth = 124;
+  const maxY = pageH - 16;
 
-    const chunk = expenseGroups.slice(startIdx, startIdx + groupsPerSlide);
-
-    // Subtítulo discreto no topo esquerdo
+  // Calcula altura real (em mm) de um bloco de categoria com fonte grande legível para projeção
+  const measureGroupBlock = (group: ExpenseGroup) => {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
-    doc.setTextColor(110, 125, 110);
+    doc.setFontSize(17);
+    const titleLines = doc.splitTextToSize(`${group.name}:`, colWidth);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(12.5);
+    const subEntries = Array.from(group.subs.entries()).sort((a, b) => b[1] - a[1]);
+    const bulletBlocks = subEntries.map(([subName]) => doc.splitTextToSize(`•  ${subName}`, colWidth - 4));
+
+    const titleHeight = titleLines.length * 7.2 + 3.5;
+    const bulletsHeight = bulletBlocks.reduce((acc, lines) => acc + lines.length * 6.0 + 1.0, 0);
+    return {
+      titleLines,
+      bulletBlocks,
+      totalHeight: titleHeight + bulletsHeight + 10,
+    };
+  };
+
+  interface PlacedGroup {
+    group: ExpenseGroup;
+    col: number;
+    y: number;
+    measured: ReturnType<typeof measureGroupBlock>;
+  }
+
+  // Distribui os grupos automaticamente em páginas com 2 colunas balanceadas sem cortar subitens
+  const compositionPages: PlacedGroup[][] = [];
+  let currentPlaced: PlacedGroup[] = [];
+  let colY = [34, 46]; // Coluna direita inicia um pouco abaixo para respeitar a logo do canto superior direito
+
+  for (const group of expenseGroups) {
+    const measured = measureGroupBlock(group);
+
+    // Escolhe a coluna com menor altura ocupada que comporte o bloco inteiro
+    const fitsLeft = colY[0] + measured.totalHeight <= maxY;
+    const fitsRight = colY[1] + measured.totalHeight <= maxY;
+
+    let chosenCol: number | null = null;
+    if (fitsLeft && fitsRight) {
+      chosenCol = colY[0] <= colY[1] ? 0 : 1;
+    } else if (fitsLeft) {
+      chosenCol = 0;
+    } else if (fitsRight) {
+      chosenCol = 1;
+    }
+
+    if (chosenCol === null) {
+      // Fecha página atual e inicia nova página de composição
+      if (currentPlaced.length > 0) {
+        compositionPages.push(currentPlaced);
+      }
+      currentPlaced = [];
+      colY = [34, 46];
+      chosenCol = 0;
+    }
+
+    currentPlaced.push({
+      group,
+      col: chosenCol,
+      y: colY[chosenCol],
+      measured,
+    });
+    colY[chosenCol] += measured.totalHeight;
+  }
+  if (currentPlaced.length > 0) {
+    compositionPages.push(currentPlaced);
+  }
+
+  // Renderiza cada página de composição com espaçamento equilibrado e 100% dos itens visíveis
+  compositionPages.forEach((items, pageIdx) => {
+    doc.addPage();
+    drawCornerLogo(40, 28, pageW - 14, 9);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(100, 120, 100);
     doc.text(
-      `COMPOSIÇÃO DAS DESPESAS — EXERCÍCIO ${selectedYear} (${Math.floor(startIdx / groupsPerSlide) + 1}/${Math.ceil(expenseGroups.length / groupsPerSlide)})`,
+      `COMPOSIÇÃO DAS DESPESAS — EXERCÍCIO ${selectedYear} (${pageIdx + 1}/${compositionPages.length})`,
       18,
       18
     );
 
-    // Layout limpo em 2 colunas x 2 linhas
-    const colPositions = [18, 154];
-    const rowPositions = [34, 124];
+    // Centraliza verticalmente cada coluna se sobrar bastante espaço na página
+    for (const c of [0, 1]) {
+      const colItems = items.filter(it => it.col === c);
+      if (colItems.length === 0) continue;
+      const topLimit = c === 0 ? 34 : 46;
+      const usedHeight = colItems.reduce((acc, it) => acc + it.measured.totalHeight, 0) - 10;
+      const availHeight = maxY - topLimit;
+      const extraGap = colItems.length > 1 ? Math.min(18, Math.max(0, (availHeight - usedHeight) / (colItems.length + 1))) : 0;
+      const startOffset = colItems.length === 1 ? Math.min(22, Math.max(0, (availHeight - usedHeight) / 3)) : extraGap * 0.4;
 
-    chunk.forEach((group, idx) => {
-      const col = idx % 2;
-      const row = Math.floor(idx / 2);
-      const x = colPositions[col];
-      const y = rowPositions[row];
+      let cursorY = topLimit + startOffset;
+      const x = colX[c];
 
-      // Evitar colidir com a logo no canto superior direito (col=1, row=0)
-      const effectiveY = col === 1 && row === 0 ? 48 : y;
+      for (const item of colItems) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(17);
+        doc.setTextColor(...COLOR_IPB_DARK);
+        doc.text(item.measured.titleLines, x, cursorY);
 
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(15);
-      doc.setTextColor(...COLOR_IPB_DARK);
-      const titleLines = doc.splitTextToSize(`${group.name}:`, 122);
-      doc.text(titleLines, x, effectiveY);
+        cursorY += item.measured.titleLines.length * 7.2 + 3.5;
 
-      let cursorY = effectiveY + titleLines.length * 6.5 + 3;
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(11);
-      doc.setTextColor(...COLOR_IPB_DARK);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(12.5);
+        doc.setTextColor(...COLOR_IPB_DARK);
 
-      const subEntries = Array.from(group.subs.entries()).sort((a, b) => b[1] - a[1]);
-      const maxVisibleSubs = col === 1 && row === 0 ? 7 : 9;
+        for (const bulletLines of item.measured.bulletBlocks) {
+          doc.text(bulletLines, x + 4, cursorY);
+          cursorY += bulletLines.length * 6.0 + 1.0;
+        }
 
-      subEntries.slice(0, maxVisibleSubs).forEach(([subName]) => {
-        const bulletLines = doc.splitTextToSize(`•  ${subName}`, 120);
-        doc.text(bulletLines, x + 5, cursorY);
-        cursorY += bulletLines.length * 5.6;
-      });
-
-      if (subEntries.length > maxVisibleSubs) {
-        doc.setFont('helvetica', 'italic');
-        doc.setFontSize(9.5);
-        doc.text(`•  + ${subEntries.length - maxVisibleSubs} outros itens`, x + 5, cursorY);
+        cursorY += 10 + extraGap;
       }
-    });
-  }
+    }
+  });
 
   // ==========================================
-  // SLIDE 4 — BALANCETE FINANCEIRO (TOTAL E MÉDIA/MENSAL)
+  // SLIDE 4 — BALANCETE FINANCEIRO (100% EM UMA ÚNICA PÁGINA)
   // ==========================================
   doc.addPage();
-  drawCornerLogo(44, 32);
+  drawCornerLogo(36, 25, pageW - 14, 7);
 
   const balanceteBody: any[] = [
     [
@@ -747,15 +812,20 @@ export async function exportAssemblyPresentationPDF(params: ExportAssemblyPresen
       },
     ]),
     [
-      { content: 'TOTAL', styles: { fontStyle: 'bold', halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
-      { content: formatNumberBR(totalDespesas), styles: { fontStyle: 'bold', halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
-      { content: formatNumberBR(totalDespesas / 12), styles: { fontStyle: 'bold', halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+      { content: 'TOTAL', styles: { fontStyle: 'bold', halign: 'center', fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255] } },
+      { content: formatNumberBR(totalDespesas), styles: { fontStyle: 'bold', halign: 'center', fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255] } },
+      { content: formatNumberBR(totalDespesas / 12), styles: { fontStyle: 'bold', halign: 'center', fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255] } },
     ],
   ];
 
+  // Escala dinâmica de fonte e padding para garantir que TODA a tabela + TOTAL caiba em 1 única página
+  const totalRowsCount = balanceteBody.length;
+  const balFontSize = totalRowsCount >= 16 ? 9.5 : totalRowsCount >= 13 ? 10 : 11;
+  const balCellPad = totalRowsCount >= 16 ? 2.1 : totalRowsCount >= 13 ? 2.5 : 3.2;
+
   autoTable(doc, {
-    startY: 46,
-    margin: { left: 22, right: 22 },
+    startY: 34,
+    margin: { left: 20, right: 20, bottom: 12 },
     head: [
       [
         {
@@ -764,33 +834,33 @@ export async function exportAssemblyPresentationPDF(params: ExportAssemblyPresen
           styles: {
             fillColor: COLOR_TABLE_HEAD,
             textColor: [255, 255, 255],
-            fontSize: 12,
+            fontSize: 11.5,
             fontStyle: 'bold',
             halign: 'center',
-            cellPadding: 4,
+            cellPadding: 3.2,
           },
         },
       ],
       [
-        { content: '', styles: { fillColor: COLOR_TABLE_LIGHT, textColor: COLOR_TEXT, fontStyle: 'bold', halign: 'center' } },
-        { content: 'TOTAL (R$)', styles: { fillColor: COLOR_TABLE_LIGHT, textColor: COLOR_TEXT, fontStyle: 'bold', halign: 'center' } },
-        { content: 'MÉDIA/MENSAL (R$)', styles: { fillColor: COLOR_TABLE_LIGHT, textColor: COLOR_TEXT, fontStyle: 'bold', halign: 'center' } },
+        { content: 'DESCRIÇÃO', styles: { fillColor: COLOR_TABLE_LIGHT, textColor: COLOR_TEXT, fontStyle: 'bold', halign: 'center', cellPadding: balCellPad } },
+        { content: 'TOTAL (R$)', styles: { fillColor: COLOR_TABLE_LIGHT, textColor: COLOR_TEXT, fontStyle: 'bold', halign: 'center', cellPadding: balCellPad } },
+        { content: 'MÉDIA/MENSAL (R$)', styles: { fillColor: COLOR_TABLE_LIGHT, textColor: COLOR_TEXT, fontStyle: 'bold', halign: 'center', cellPadding: balCellPad } },
       ],
     ],
     body: balanceteBody,
     theme: 'grid',
     styles: {
-      fontSize: expenseGroups.length > 8 ? 9.5 : 10.5,
-      cellPadding: expenseGroups.length > 8 ? 2.4 : 3.2,
+      fontSize: balFontSize,
+      cellPadding: balCellPad,
       lineColor: COLOR_BORDER,
       lineWidth: 0.35,
       textColor: COLOR_TEXT,
       fillColor: COLOR_TABLE_ALT,
     },
     columnStyles: {
-      0: { cellWidth: 125 },
-      1: { cellWidth: 64 },
-      2: { cellWidth: 64 },
+      0: { cellWidth: 131 },
+      1: { cellWidth: 63 },
+      2: { cellWidth: 63 },
     },
   });
 
