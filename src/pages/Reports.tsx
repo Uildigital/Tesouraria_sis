@@ -26,7 +26,8 @@ import {
   Plus,
   Coins,
   Info,
-  Sparkles
+  Sparkles,
+  Presentation
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -43,9 +44,9 @@ import { apiService } from '../services/apiService';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { formatCurrency, formatDate, cn, parseAmount } from '../lib/utils';
-import { isOpeningBalance, sumAmounts } from '../domain/finance';
+import { isInternalTransfer, isOpeningBalance, sumAmounts } from '../domain/finance';
 import { buildComparativeReport, DeductionItem } from '../domain/reportsCalculator';
-import { exportReportToPDF } from '../services/pdfExportService';
+import { exportAssemblyPresentationPDF, exportReportToPDF } from '../services/pdfExportService';
 import { Transaction, Category } from '../types';
 import { HistoricalTotalsModal } from '../components/HistoricalTotalsModal';
 
@@ -489,9 +490,15 @@ export const Reports: React.FC = () => {
     }
 
     return monthsList.map((m, index) => {
-      const monthTrans = filteredTransactions.filter(t => t.date && t.date.startsWith(m.prefix));
-      let mIncome = monthTrans.filter(t => t.type === 'income').reduce((acc, t) => acc + parseAmount(t.amount), 0);
-      let mExpenses = monthTrans.filter(t => t.type === 'expense').reduce((acc, t) => acc + parseAmount(t.amount), 0);
+      const monthTrans = filteredTransactions.filter(
+        t =>
+          t.date &&
+          t.date.startsWith(m.prefix) &&
+          !isOpeningBalance(t) &&
+          (accountFilter !== 'all' || !isInternalTransfer(t))
+      );
+      let mIncome = sumAmounts(monthTrans.filter(t => t.type === 'income').map(t => t.amount));
+      let mExpenses = sumAmounts(monthTrans.filter(t => t.type === 'expense').map(t => t.amount));
       let isHist = false;
 
       // Se não houver transações reais no mês, buscar nos totais históricos salvos
@@ -533,8 +540,11 @@ export const Reports: React.FC = () => {
     });
   }, [periodMode, selectedYear, filteredTransactions, isFiscalDec, historicalTotals]);
 
-  const rawIncome = filteredTransactions.filter(t => t.type === 'income').reduce((acc, t) => acc + parseAmount(t.amount), 0);
-  const rawExpenses = filteredTransactions.filter(t => t.type === 'expense').reduce((acc, t) => acc + parseAmount(t.amount), 0);
+  const operationalFilteredTransactions = filteredTransactions.filter(
+    t => !isOpeningBalance(t) && (accountFilter !== 'all' || !isInternalTransfer(t))
+  );
+  const rawIncome = sumAmounts(operationalFilteredTransactions.filter(t => t.type === 'income').map(t => t.amount));
+  const rawExpenses = sumAmounts(operationalFilteredTransactions.filter(t => t.type === 'expense').map(t => t.amount));
 
   // Se for visão anual e não houver transações (ex: ano anterior baseado em histórico), somar do monthlySummary
   const income = (periodMode === 'year' && rawIncome === 0 && monthlySummary.length > 0)
@@ -632,6 +642,41 @@ export const Reports: React.FC = () => {
     }
   };
 
+  const generateAssemblyPresentation = async () => {
+    setIsExporting(true);
+    try {
+      const compForSlides =
+        comparativeData ||
+        buildComparativeReport({
+          selectedYear,
+          compareYear,
+          allTransactions,
+          historicalTotals,
+          deductions,
+          accountFilter: 'all',
+          isFiscalDec,
+        });
+
+      await exportAssemblyPresentationPDF({
+        selectedYear,
+        compareYear,
+        isFiscalDec,
+        churchName: settings.app_name,
+        logoUrl: settings.app_logo,
+        allTransactions,
+        categories,
+        deductionsForYear: deductions[selectedYear] || [],
+        comparativeData: compForSlides,
+      });
+      toast.success(`Apresentação de Assembleia (${selectedYear}) gerada com sucesso!`);
+    } catch (error) {
+      console.error('Error generating assembly presentation:', error);
+      toast.error('Erro ao gerar apresentação. Tente novamente.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-10 pb-12">
       {/* Top Header */}
@@ -640,18 +685,27 @@ export const Reports: React.FC = () => {
           <h2 className="font-display text-4xl font-bold tracking-tight text-zinc-900">Relatórios</h2>
           <p className="mt-1 text-zinc-500">Análise detalhada, transparência e comparativos financeiros.</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-2.5">
           <button
             onClick={() => window.print()}
-            className="flex items-center justify-center rounded-2xl border border-zinc-200 bg-white px-5 py-2.5 text-sm font-bold text-zinc-600 hover:bg-zinc-50 transition-all cursor-pointer shadow-2xs"
+            className="flex items-center justify-center rounded-2xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-bold text-zinc-600 hover:bg-zinc-50 transition-all cursor-pointer shadow-2xs"
           >
             <Printer className="mr-2 h-5 w-5" />
             <span className="hidden sm:inline">Imprimir</span>
           </button>
           <button
+            onClick={generateAssemblyPresentation}
+            disabled={isExporting || allTransactions.length === 0}
+            title={`Gerar slides de apresentação da Assembleia Geral para o Exercício ${selectedYear}`}
+            className="flex items-center justify-center rounded-2xl bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white hover:bg-emerald-800 transition-all disabled:opacity-50 cursor-pointer shadow-2xs"
+          >
+            {isExporting ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <Presentation className="mr-2 h-5 w-5" />}
+            <span>Apresentação Assembleia ({selectedYear})</span>
+          </button>
+          <button
             onClick={generatePDF}
             disabled={isExporting || (periodMode !== 'compare' && filteredTransactions.length === 0)}
-            className="flex items-center justify-center rounded-2xl bg-zinc-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-zinc-800 transition-all disabled:opacity-50 cursor-pointer shadow-2xs"
+            className="flex items-center justify-center rounded-2xl bg-zinc-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-zinc-800 transition-all disabled:opacity-50 cursor-pointer shadow-2xs"
           >
             {isExporting ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <Download className="mr-2 h-5 w-5" />}
             <span className="hidden sm:inline">Exportar PDF</span>

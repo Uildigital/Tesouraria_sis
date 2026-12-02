@@ -113,21 +113,35 @@ export function isOpeningBalance(t: Pick<Transaction, 'description'>): boolean {
 
 /**
  * Identifica transferências internas entre contas (Corrente <-> Poupança),
- * suportando tanto IDs legados (inc_3_2 / exp_7) quanto categorias modernas com UUID.
+ * suportando tanto IDs legados (inc_3_2 / exp_7) quanto categorias modernas com UUID
+ * (incluindo "Baixa Automática Poup" / "CONTA POUPANÇA", sem nunca incluir "Rendimento").
  */
-export function isInternalTransfer(t: Pick<Transaction, 'category_id' | 'category'>): boolean {
+export function isInternalTransfer(t: Pick<Transaction, 'category_id' | 'category'> & { description?: string }): boolean {
   if (t.category_id?.startsWith('inc_3_2') || t.category_id?.startsWith('exp_7')) {
     return true;
   }
-  const catName = (t.category?.name || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+  const normalize = (s?: string) =>
+    (s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+  const catName = normalize(t.category?.name);
+  const desc = normalize(t.description);
+
+  // Rendimentos da poupança são receita financeira real, nunca transferência interna
+  if (catName.includes('rendimento') || desc.includes('rendimento')) {
+    return false;
+  }
+
   return (
     catName.includes('transferencia interna') ||
     catName.includes('transferencias internas') ||
     catName.includes('transferencia p/ poupanca') ||
     catName.includes('transferencia para poupanca') ||
-    catName.includes('transferencia entre contas')
+    catName.includes('transferencia entre contas') ||
+    catName.includes('baixa automatica poup') ||
+    catName === 'conta poupanca' ||
+    desc.includes('baixa automatica poup')
   );
 }

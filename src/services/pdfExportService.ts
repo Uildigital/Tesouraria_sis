@@ -1,8 +1,9 @@
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { formatCurrency, formatDate } from '../lib/utils';
-import { Transaction } from '../types';
-import { ComparativeReportResult } from '../domain/reportsCalculator';
+import { formatCurrency, formatDate, parseAmount } from '../lib/utils';
+import { Category, Transaction } from '../types';
+import { ComparativeReportResult, DeductionItem } from '../domain/reportsCalculator';
+import { getFiscalYearRange, isInternalTransfer, isOpeningBalance, sumAmounts, sumSignedTransactions } from '../domain/finance';
 
 export interface MonthlySummaryItem {
   name: string;
@@ -396,4 +397,658 @@ export async function exportReportToPDF(params: ExportReportPdfParams): Promise<
       : `Balancete_Anual_${selectedYear}.pdf`
     : `Balancete_${month}.pdf`;
   doc.save(fileName);
+}
+
+// ============================================================================
+// APRESENTAÇÃO ASSEMBLEIA GERAL (SLIDES PAISAGEM NO PADRÃO VERDE IPB)
+// ============================================================================
+
+export interface ExportAssemblyPresentationParams {
+  selectedYear: string;
+  compareYear: string;
+  isFiscalDec: boolean;
+  churchName?: string;
+  logoUrl?: string;
+  allTransactions: Transaction[];
+  categories: Category[];
+  deductionsForYear: DeductionItem[];
+  comparativeData?: ComparativeReportResult | null;
+}
+
+interface LoadedImageInfo {
+  dataUrl: string;
+  width: number;
+  height: number;
+  format: 'PNG' | 'JPEG';
+}
+
+async function loadImageAsDataUrl(url?: string): Promise<LoadedImageInfo | null> {
+  if (!url) return null;
+  try {
+    const response = await fetch(url, { mode: 'cors' });
+    if (!response.ok) return null;
+    const blob = await response.blob();
+
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ''));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+
+    const dims = await new Promise<{ width: number; height: number }>((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve({ width: img.naturalWidth || 1, height: img.naturalHeight || 1 });
+      img.onerror = () => resolve({ width: 1, height: 1 });
+      img.src = dataUrl;
+    });
+
+    const format: 'PNG' | 'JPEG' = blob.type.includes('jpeg') || blob.type.includes('jpg') ? 'JPEG' : 'PNG';
+    return { dataUrl, width: dims.width, height: dims.height, format };
+  } catch {
+    return null;
+  }
+}
+
+function formatNumberBR(value: number): string {
+  return new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(value);
+}
+
+export async function exportAssemblyPresentationPDF(params: ExportAssemblyPresentationParams): Promise<void> {
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+
+  const {
+    selectedYear,
+    compareYear,
+    isFiscalDec,
+    churchName,
+    logoUrl,
+    allTransactions,
+    categories,
+    deductionsForYear,
+    comparativeData,
+  } = params;
+
+  const yearNum = Number(selectedYear);
+  const { startDate, endDate } = getFiscalYearRange(yearNum, isFiscalDec ? '12' : '1');
+  const periodBanner = isFiscalDec
+    ? `(DEZEMBRO ${yearNum - 1} / NOVEMBRO ${yearNum})`
+    : `(JANEIRO ${yearNum} / DEZEMBRO ${yearNum})`;
+  const periodBannerDash = isFiscalDec
+    ? `(DEZEMBRO/${yearNum - 1} – NOVEMBRO/${yearNum})`
+    : `(JANEIRO/${yearNum} – DEZEMBRO/${yearNum})`;
+
+  const rawOrgName = (churchName || '').trim();
+  const displayChurchTitle =
+    !rawOrgName || /ipcf|churchfinance/i.test(rawOrgName)
+      ? 'IGREJA PRESBITERIANA CASTELO FORTE'
+      : rawOrgName.toUpperCase();
+
+  // Paleta oficial verde IPB
+  const COLOR_IPB_DARK: [number, number, number] = [20, 83, 45];       // #14532D (títulos)
+  const COLOR_TABLE_HEAD: [number, number, number] = [59, 91, 43];     // #3B5B2B (cabeçalho escuro)
+  const COLOR_TABLE_SUB: [number, number, number] = [83, 129, 53];     // #538135 (subcabeçalho verde médio)
+  const COLOR_TABLE_LIGHT: [number, number, number] = [197, 224, 180]; // #C5E0B4 (linhas claras)
+  const COLOR_TABLE_ALT: [number, number, number] = [226, 239, 218];   // #E2EFDA (linhas alternadas)
+  const COLOR_BORDER: [number, number, number] = [83, 129, 53];
+  const COLOR_RED: [number, number, number] = [192, 0, 0];
+  const COLOR_TEXT: [number, number, number] = [31, 41, 55];
+
+  // Carrega logo oficial sem distorção
+  const logoInfo = await loadImageAsDataUrl(logoUrl);
+
+  // Calcula dados reais do exercício (sem transferências internas e sem saldo anterior nos fluxos operacionais)
+  const prevTransactions = allTransactions.filter(t => t.date && t.date < startDate);
+  const saldoAnterior = sumSignedTransactions(prevTransactions);
+
+  const fiscalOperationalTx = allTransactions.filter(
+    t =>
+      t.date &&
+      t.date >= startDate &&
+      t.date <= endDate &&
+      !isOpeningBalance(t) &&
+      !isInternalTransfer(t)
+  );
+
+  const totalReceitas = sumAmounts(
+    fiscalOperationalTx.filter(t => t.type === 'income').map(t => t.amount)
+  );
+  const totalDespesas = sumAmounts(
+    fiscalOperationalTx.filter(t => t.type === 'expense').map(t => t.amount)
+  );
+  const resultadoPeriodo = sumAmounts([totalReceitas, -totalDespesas]);
+  const saldoFinal = sumAmounts([saldoAnterior, resultadoPeriodo]);
+
+  // Agrupamento de despesas por Categoria Pai + Subcategorias reais do exercício
+  const catMap = new Map<string, Category>(categories.map(c => [c.id, c]));
+  const getRootCategory = (catId?: string): Category | undefined => {
+    if (!catId) return undefined;
+    let curr = catMap.get(catId);
+    let guard = 0;
+    while (curr && curr.parent_id && catMap.has(curr.parent_id) && guard++ < 10) {
+      curr = catMap.get(curr.parent_id);
+    }
+    return curr;
+  };
+
+  interface ExpenseGroup {
+    name: string;
+    total: number;
+    subs: Map<string, number>;
+  }
+
+  const groupMap = new Map<string, ExpenseGroup>();
+  for (const t of fiscalOperationalTx.filter(tx => tx.type === 'expense')) {
+    const leaf = catMap.get(t.category_id) || t.category;
+    const root = getRootCategory(t.category_id) || leaf;
+    const rootName = (root?.name || 'Outras Despesas').trim();
+    const subName = (leaf?.name || rootName).trim();
+
+    if (!groupMap.has(rootName)) {
+      groupMap.set(rootName, { name: rootName, total: 0, subs: new Map() });
+    }
+    const group = groupMap.get(rootName)!;
+    group.total = sumAmounts([group.total, t.amount]);
+    group.subs.set(subName, sumAmounts([group.subs.get(subName) || 0, t.amount]));
+  }
+
+  const expenseGroups = Array.from(groupMap.values()).sort((a, b) => b.total - a.total);
+
+  // Documento em paisagem A4 (297 x 210 mm — formato de slide widescreen limpo)
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();   // 297
+  const pageH = doc.internal.pageSize.getHeight();  // 210
+
+  const drawCornerLogo = (maxW = 46, maxH = 34, xRight = pageW - 14, yTop = 10) => {
+    if (!logoInfo) return;
+    const ratio = logoInfo.width / logoInfo.height;
+    let w = maxW;
+    let h = w / ratio;
+    if (h > maxH) {
+      h = maxH;
+      w = h * ratio;
+    }
+    doc.addImage(logoInfo.dataUrl, logoInfo.format, xRight - w, yTop, w, h);
+  };
+
+  const drawSlideFooter = (slideNum: number) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(140, 140, 140);
+    doc.text(`${displayChurchTitle} · Exercício ${selectedYear}`, 14, pageH - 7);
+    doc.text(`${slideNum}`, pageW - 14, pageH - 7, { align: 'right' });
+  };
+
+  // ==========================================
+  // SLIDE 1 — CAPA
+  // ==========================================
+  if (logoInfo) {
+    const ratio = logoInfo.width / logoInfo.height;
+    let w = 88;
+    let h = w / ratio;
+    if (h > 78) {
+      h = 78;
+      w = h * ratio;
+    }
+    doc.addImage(logoInfo.dataUrl, logoInfo.format, (pageW - w) / 2, 26, w, h);
+  } else {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(26);
+    doc.setTextColor(...COLOR_IPB_DARK);
+    doc.text('IGREJA PRESBITERIANA DO BRASIL', pageW / 2, 72, { align: 'center' });
+  }
+
+  // Linha decorativa verde IPB
+  doc.setDrawColor(...COLOR_IPB_DARK);
+  doc.setLineWidth(1.2);
+  doc.line(58, 122, pageW - 58, 122);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.setTextColor(...COLOR_IPB_DARK);
+  doc.text(`BALANCETE FINANCEIRO ${displayChurchTitle}`, pageW / 2, 142, { align: 'center' });
+
+  doc.setFontSize(15);
+  doc.setTextColor(...COLOR_TABLE_HEAD);
+  doc.text(periodBanner, pageW / 2, 155, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.setTextColor(115, 115, 115);
+  doc.text('Prestação de Contas Oficial — Assembleia Geral', pageW / 2, 174, { align: 'center' });
+
+  // ==========================================
+  // SLIDES 2 e 3 — COMPOSIÇÃO DOS GRUPOS DE DESPESAS
+  // ==========================================
+  const groupsPerSlide = 4;
+  for (let startIdx = 0; startIdx < expenseGroups.length; startIdx += groupsPerSlide) {
+    doc.addPage();
+    drawCornerLogo(44, 32);
+
+    const chunk = expenseGroups.slice(startIdx, startIdx + groupsPerSlide);
+
+    // Subtítulo discreto no topo esquerdo
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(110, 125, 110);
+    doc.text(
+      `COMPOSIÇÃO DAS DESPESAS — EXERCÍCIO ${selectedYear} (${Math.floor(startIdx / groupsPerSlide) + 1}/${Math.ceil(expenseGroups.length / groupsPerSlide)})`,
+      18,
+      18
+    );
+
+    // Layout limpo em 2 colunas x 2 linhas
+    const colPositions = [18, 154];
+    const rowPositions = [34, 124];
+
+    chunk.forEach((group, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const x = colPositions[col];
+      const y = rowPositions[row];
+
+      // Evitar colidir com a logo no canto superior direito (col=1, row=0)
+      const effectiveY = col === 1 && row === 0 ? 48 : y;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(15);
+      doc.setTextColor(...COLOR_IPB_DARK);
+      const titleLines = doc.splitTextToSize(`${group.name}:`, 122);
+      doc.text(titleLines, x, effectiveY);
+
+      let cursorY = effectiveY + titleLines.length * 6.5 + 3;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(11);
+      doc.setTextColor(...COLOR_IPB_DARK);
+
+      const subEntries = Array.from(group.subs.entries()).sort((a, b) => b[1] - a[1]);
+      const maxVisibleSubs = col === 1 && row === 0 ? 7 : 9;
+
+      subEntries.slice(0, maxVisibleSubs).forEach(([subName]) => {
+        const bulletLines = doc.splitTextToSize(`•  ${subName}`, 120);
+        doc.text(bulletLines, x + 5, cursorY);
+        cursorY += bulletLines.length * 5.6;
+      });
+
+      if (subEntries.length > maxVisibleSubs) {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(9.5);
+        doc.text(`•  + ${subEntries.length - maxVisibleSubs} outros itens`, x + 5, cursorY);
+      }
+    });
+  }
+
+  // ==========================================
+  // SLIDE 4 — BALANCETE FINANCEIRO (TOTAL E MÉDIA/MENSAL)
+  // ==========================================
+  doc.addPage();
+  drawCornerLogo(44, 32);
+
+  const balanceteBody: any[] = [
+    [
+      { content: 'RECEITAS', styles: { fontStyle: 'bold', halign: 'center' } },
+      { content: formatNumberBR(totalReceitas), styles: { halign: 'center' } },
+      { content: formatNumberBR(totalReceitas / 12), styles: { halign: 'center' } },
+    ],
+    [
+      { content: 'DESPESAS', styles: { fontStyle: 'bold', halign: 'center' } },
+      { content: formatNumberBR(totalDespesas), styles: { halign: 'center' } },
+      { content: formatNumberBR(totalDespesas / 12), styles: { halign: 'center' } },
+    ],
+    [
+      { content: 'RECEITAS - DESPESAS', styles: { fontStyle: 'bold', halign: 'center' } },
+      {
+        content: formatNumberBR(resultadoPeriodo),
+        styles: {
+          fontStyle: 'bold',
+          halign: 'center',
+          textColor: resultadoPeriodo < 0 ? COLOR_RED : COLOR_IPB_DARK,
+        },
+      },
+      {
+        content: formatNumberBR(resultadoPeriodo / 12),
+        styles: {
+          fontStyle: 'bold',
+          halign: 'center',
+          textColor: resultadoPeriodo < 0 ? COLOR_RED : COLOR_IPB_DARK,
+        },
+      },
+    ],
+    [
+      {
+        content: 'DESPESAS POR GRUPO',
+        colSpan: 3,
+        styles: {
+          fontStyle: 'bold',
+          halign: 'center',
+          fillColor: COLOR_TABLE_SUB,
+          textColor: [255, 255, 255],
+        },
+      },
+    ],
+    ...expenseGroups.map((g, i) => [
+      {
+        content: g.name.toUpperCase(),
+        styles: { halign: 'center', fillColor: i % 2 === 0 ? COLOR_TABLE_ALT : COLOR_TABLE_LIGHT },
+      },
+      {
+        content: formatNumberBR(g.total),
+        styles: { halign: 'center', fillColor: i % 2 === 0 ? COLOR_TABLE_ALT : COLOR_TABLE_LIGHT },
+      },
+      {
+        content: formatNumberBR(g.total / 12),
+        styles: { halign: 'center', fillColor: i % 2 === 0 ? COLOR_TABLE_ALT : COLOR_TABLE_LIGHT },
+      },
+    ]),
+    [
+      { content: 'TOTAL', styles: { fontStyle: 'bold', halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+      { content: formatNumberBR(totalDespesas), styles: { fontStyle: 'bold', halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+      { content: formatNumberBR(totalDespesas / 12), styles: { fontStyle: 'bold', halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+    ],
+  ];
+
+  autoTable(doc, {
+    startY: 46,
+    margin: { left: 22, right: 22 },
+    head: [
+      [
+        {
+          content: `BALANCETE FINANCEIRO ${displayChurchTitle}\n${periodBannerDash}`,
+          colSpan: 3,
+          styles: {
+            fillColor: COLOR_TABLE_HEAD,
+            textColor: [255, 255, 255],
+            fontSize: 12,
+            fontStyle: 'bold',
+            halign: 'center',
+            cellPadding: 4,
+          },
+        },
+      ],
+      [
+        { content: '', styles: { fillColor: COLOR_TABLE_LIGHT, textColor: COLOR_TEXT, fontStyle: 'bold', halign: 'center' } },
+        { content: 'TOTAL (R$)', styles: { fillColor: COLOR_TABLE_LIGHT, textColor: COLOR_TEXT, fontStyle: 'bold', halign: 'center' } },
+        { content: 'MÉDIA/MENSAL (R$)', styles: { fillColor: COLOR_TABLE_LIGHT, textColor: COLOR_TEXT, fontStyle: 'bold', halign: 'center' } },
+      ],
+    ],
+    body: balanceteBody,
+    theme: 'grid',
+    styles: {
+      fontSize: expenseGroups.length > 8 ? 9.5 : 10.5,
+      cellPadding: expenseGroups.length > 8 ? 2.4 : 3.2,
+      lineColor: COLOR_BORDER,
+      lineWidth: 0.35,
+      textColor: COLOR_TEXT,
+      fillColor: COLOR_TABLE_ALT,
+    },
+    columnStyles: {
+      0: { cellWidth: 125 },
+      1: { cellWidth: 64 },
+      2: { cellWidth: 64 },
+    },
+  });
+
+  // ==========================================
+  // SLIDE 5 — QUADRO RESUMO DE CAIXA
+  // ==========================================
+  doc.addPage();
+  drawCornerLogo(44, 32);
+
+  autoTable(doc, {
+    startY: 62,
+    margin: { left: 28, right: 28 },
+    head: [
+      [
+        {
+          content: 'RESUMO',
+          colSpan: 3,
+          styles: {
+            fillColor: COLOR_TABLE_HEAD,
+            textColor: [255, 255, 255],
+            fontSize: 14,
+            fontStyle: 'bold',
+            halign: 'center',
+            cellPadding: 5,
+          },
+        },
+      ],
+      [
+        { content: 'DESCRIÇÃO', styles: { fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellPadding: 4.5 } },
+        { content: 'ANUAL (R$)', styles: { fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellPadding: 4.5 } },
+        { content: 'MÉDIA (R$)', styles: { fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center', cellPadding: 4.5 } },
+      ],
+    ],
+    body: [
+      [
+        { content: 'SALDO ANTERIOR', styles: { halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+        { content: formatNumberBR(saldoAnterior), styles: { halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+        { content: '-', styles: { halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+      ],
+      [
+        { content: 'RECEITAS', styles: { halign: 'center', fillColor: COLOR_TABLE_ALT } },
+        { content: formatNumberBR(totalReceitas), styles: { halign: 'center', fillColor: COLOR_TABLE_ALT } },
+        { content: formatNumberBR(totalReceitas / 12), styles: { halign: 'center', fillColor: COLOR_TABLE_ALT } },
+      ],
+      [
+        { content: 'DESPESAS', styles: { halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+        { content: formatNumberBR(totalDespesas), styles: { halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+        { content: formatNumberBR(totalDespesas / 12), styles: { halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+      ],
+      [
+        { content: 'RECEITAS - DESPESAS', styles: { halign: 'center', fontStyle: 'bold', fillColor: COLOR_TABLE_ALT } },
+        {
+          content: formatNumberBR(resultadoPeriodo),
+          styles: {
+            halign: 'center',
+            fontStyle: 'bold',
+            fillColor: COLOR_TABLE_ALT,
+            textColor: resultadoPeriodo < 0 ? COLOR_RED : COLOR_IPB_DARK,
+          },
+        },
+        {
+          content: formatNumberBR(resultadoPeriodo / 12),
+          styles: {
+            halign: 'center',
+            fontStyle: 'bold',
+            fillColor: COLOR_TABLE_ALT,
+            textColor: resultadoPeriodo < 0 ? COLOR_RED : COLOR_IPB_DARK,
+          },
+        },
+      ],
+      [
+        { content: 'SALDO ANT + RECEITAS - DESPESAS', styles: { halign: 'center', fontStyle: 'bold', fillColor: COLOR_TABLE_LIGHT } },
+        {
+          content: formatNumberBR(saldoFinal),
+          styles: {
+            halign: 'center',
+            fontStyle: 'bold',
+            fillColor: COLOR_TABLE_LIGHT,
+            textColor: saldoFinal < 0 ? COLOR_RED : COLOR_IPB_DARK,
+          },
+        },
+        { content: '-', styles: { halign: 'center', fillColor: COLOR_TABLE_LIGHT } },
+      ],
+    ],
+    theme: 'grid',
+    styles: {
+      fontSize: 12.5,
+      cellPadding: 5,
+      lineColor: COLOR_BORDER,
+      lineWidth: 0.4,
+      textColor: COLOR_TEXT,
+    },
+    columnStyles: {
+      0: { cellWidth: 127 },
+      1: { cellWidth: 57 },
+      2: { cellWidth: 57 },
+    },
+  });
+
+  // ==========================================
+  // SLIDE 6 — RECURSOS DE TERCEIROS (LÍQUIDO DA IGREJA) & COMPARATIVO ANUAL
+  // ==========================================
+  const dedInc = sumAmounts((deductionsForYear || []).map(d => parseAmount(d.income)));
+  const dedExp = sumAmounts((deductionsForYear || []).map(d => parseAmount(d.expense)));
+  const hasDeds = dedInc > 0 || dedExp > 0 || (deductionsForYear && deductionsForYear.length > 0);
+  const liqReceitas = sumAmounts([totalReceitas, -dedInc]);
+  const liqDespesas = sumAmounts([totalDespesas, -dedExp]);
+  const liqResultado = sumAmounts([liqReceitas, -liqDespesas]);
+
+  if (hasDeds || comparativeData) {
+    doc.addPage();
+    drawCornerLogo(40, 28);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.setTextColor(...COLOR_IPB_DARK);
+    doc.text(`RECURSOS PRÓPRIOS DA IGREJA & COMPARATIVO (${selectedYear} vs ${compareYear})`, 18, 22);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(95, 105, 95);
+    doc.text(
+      'Separação entre movimentação geral (bruta) e recursos de terceiros transitados pela conta da igreja (Ofertas Destino Específico).',
+      18,
+      29
+    );
+
+    autoTable(doc, {
+      startY: 36,
+      margin: { left: 18, right: 18 },
+      head: [
+        [
+          { content: `APURAÇÃO CONSOLIDADA — EXERCÍCIO ${selectedYear}`, styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'left' } },
+          { content: 'RECEITAS (R$)', styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'right' } },
+          { content: 'DESPESAS (R$)', styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'right' } },
+          { content: 'RESULTADO (R$)', styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'right' } },
+        ],
+      ],
+      body: [
+        [
+          { content: 'Movimentação Geral (Bruta)', styles: { fillColor: COLOR_TABLE_ALT } },
+          { content: formatCurrency(totalReceitas), styles: { halign: 'right', fillColor: COLOR_TABLE_ALT } },
+          { content: formatCurrency(totalDespesas), styles: { halign: 'right', fillColor: COLOR_TABLE_ALT } },
+          {
+            content: formatCurrency(resultadoPeriodo),
+            styles: { halign: 'right', fontStyle: 'bold', fillColor: COLOR_TABLE_ALT, textColor: resultadoPeriodo < 0 ? COLOR_RED : COLOR_IPB_DARK },
+          },
+        ],
+        [
+          { content: '(-) Recursos de Terceiros / Ofertas Destino Específico', styles: { fillColor: COLOR_TABLE_LIGHT } },
+          { content: `- ${formatCurrency(dedInc)}`, styles: { halign: 'right', fillColor: COLOR_TABLE_LIGHT } },
+          { content: `- ${formatCurrency(dedExp)}`, styles: { halign: 'right', fillColor: COLOR_TABLE_LIGHT } },
+          { content: formatCurrency(sumAmounts([dedInc, -dedExp])), styles: { halign: 'right', fillColor: COLOR_TABLE_LIGHT } },
+        ],
+        [
+          { content: '(=) RECURSOS PRÓPRIOS DA IGREJA (LÍQUIDO)', styles: { fontStyle: 'bold', fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255] } },
+          { content: formatCurrency(liqReceitas), styles: { halign: 'right', fontStyle: 'bold', fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255] } },
+          { content: formatCurrency(liqDespesas), styles: { halign: 'right', fontStyle: 'bold', fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255] } },
+          { content: formatCurrency(liqResultado), styles: { halign: 'right', fontStyle: 'bold', fillColor: COLOR_TABLE_SUB, textColor: [255, 255, 255] } },
+        ],
+      ],
+      theme: 'grid',
+      styles: { fontSize: 10, cellPadding: 3.5, lineColor: COLOR_BORDER, lineWidth: 0.35, textColor: COLOR_TEXT },
+    });
+
+    let nextY = ((doc as any).lastAutoTable?.finalY || 92) + 8;
+
+    if (deductionsForYear && deductionsForYear.length > 0) {
+      autoTable(doc, {
+        startY: nextY,
+        margin: { left: 18, right: 18 },
+        head: [[
+          { content: `DETALHAMENTO DOS REPASSES DE TERCEIROS (${selectedYear})`, styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'left' } },
+          { content: 'ENTRADA (R$)', styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'right' } },
+          { content: 'SAÍDA (R$)', styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'right' } },
+          { content: 'DIFERENÇA (R$)', styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'right' } },
+        ]],
+        body: deductionsForYear.map((item, idx) => {
+          const diff = sumAmounts([item.income, -item.expense]);
+          const bg = idx % 2 === 0 ? COLOR_TABLE_ALT : COLOR_TABLE_LIGHT;
+          return [
+            { content: item.description, styles: { fillColor: bg } },
+            { content: formatCurrency(item.income), styles: { halign: 'right', fillColor: bg } },
+            { content: formatCurrency(item.expense), styles: { halign: 'right', fillColor: bg } },
+            { content: `${diff > 0 ? '+' : ''}${formatCurrency(diff)}`, styles: { halign: 'right', fontStyle: 'bold', fillColor: bg } },
+          ];
+        }),
+        theme: 'grid',
+        styles: { fontSize: 9, cellPadding: 2.6, lineColor: COLOR_BORDER, lineWidth: 0.3, textColor: COLOR_TEXT },
+      });
+      nextY = ((doc as any).lastAutoTable?.finalY || nextY + 40) + 7;
+    }
+
+    if (comparativeData && nextY < 176) {
+      const fmtVar = (val: number | null) =>
+        val === null ? '-' : `${val >= 0 ? '+' : ''}${val.toFixed(1)}%`;
+
+      autoTable(doc, {
+        startY: nextY,
+        margin: { left: 18, right: 18 },
+        head: [[
+          { content: `COMPARATIVO ANUAL (${selectedYear} vs ${compareYear})`, styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'left' } },
+          { content: `EXERCÍCIO ${compareYear}`, styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'right' } },
+          { content: `EXERCÍCIO ${selectedYear}`, styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'right' } },
+          { content: 'VARIAÇÃO', styles: { fillColor: COLOR_TABLE_HEAD, textColor: [255, 255, 255], fontStyle: 'bold', halign: 'center' } },
+        ]],
+        body: [
+          [
+            { content: 'Receitas (Brutas)', styles: { fillColor: COLOR_TABLE_ALT } },
+            { content: formatCurrency(comparativeData.totalY2Income), styles: { halign: 'right', fillColor: COLOR_TABLE_ALT } },
+            { content: formatCurrency(comparativeData.totalY1Income), styles: { halign: 'right', fillColor: COLOR_TABLE_ALT } },
+            { content: fmtVar(comparativeData.totalIncomeGrowth), styles: { halign: 'center', fontStyle: 'bold', fillColor: COLOR_TABLE_ALT } },
+          ],
+          [
+            { content: 'Despesas (Brutas)', styles: { fillColor: COLOR_TABLE_LIGHT } },
+            { content: formatCurrency(comparativeData.totalY2Expense), styles: { halign: 'right', fillColor: COLOR_TABLE_LIGHT } },
+            { content: formatCurrency(comparativeData.totalY1Expense), styles: { halign: 'right', fillColor: COLOR_TABLE_LIGHT } },
+            { content: fmtVar(comparativeData.totalExpenseGrowth), styles: { halign: 'center', fontStyle: 'bold', fillColor: COLOR_TABLE_LIGHT } },
+          ],
+        ],
+        theme: 'grid',
+        styles: { fontSize: 9, cellPadding: 2.6, lineColor: COLOR_BORDER, lineWidth: 0.3, textColor: COLOR_TEXT },
+      });
+    }
+  }
+
+  // ==========================================
+  // SLIDE FINAL — VERSÍCULO DE ENCERRAMENTO
+  // ==========================================
+  doc.addPage();
+  drawCornerLogo(50, 36);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(19);
+  doc.setTextColor(25, 25, 25);
+
+  const versePart1 =
+    'Tudo quanto fizerdes, fazei-o de todo o coração, como para o Senhor e não para homens, cientes de que recebereis do Senhor a recompensa da herança.';
+  const verseLines = doc.splitTextToSize(versePart1, 148);
+  doc.text(verseLines, 66, 76);
+
+  const afterPart1Y = 76 + verseLines.length * 9.5 + 3;
+  doc.setFont('helvetica', 'bolditalic');
+  doc.setFontSize(19);
+  doc.setTextColor(...COLOR_IPB_DARK);
+  doc.text('A Cristo, o Senhor, é que estais servindo;', 66, afterPart1Y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.setTextColor(29, 78, 216);
+  doc.text('Colossenses 3:23,24', 66, afterPart1Y + 22);
+
+  // Rodapé discreto em todos os slides internos (exceto capa)
+  const totalPages = (doc as any).internal.getNumberOfPages();
+  for (let i = 2; i <= totalPages; i++) {
+    doc.setPage(i);
+    drawSlideFooter(i);
+  }
+
+  doc.save(`Apresentacao_Assembleia_${selectedYear}.pdf`);
 }

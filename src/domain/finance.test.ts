@@ -65,11 +65,13 @@ describe('domain/finance', () => {
     expect(isOpeningBalance({ description: 'Oferta Culto de Domingo' })).toBe(false);
   });
 
-  it('identifica transferências internas (IDs legados e UUID por nome) sem confundir PIX de ofertas', () => {
+  it('identifica transferências internas (IDs legados, UUID e Baixa Automática Poup) sem confundir PIX de ofertas ou Rendimento', () => {
     expect(isInternalTransfer({ category_id: 'inc_3_2_1' })).toBe(true);
     expect(isInternalTransfer({ category_id: 'exp_7_1' })).toBe(true);
     expect(isInternalTransfer({ category_id: 'uuid-1', category: { name: '3.2. Transferências Internas' } as any })).toBe(true);
     expect(isInternalTransfer({ category_id: 'uuid-2', category: { name: 'Entrada de Transferência p/ Poupança' } as any })).toBe(true);
+    expect(isInternalTransfer({ category_id: 'uuid-4', category: { name: 'Baixa Automática Poup' } as any, description: 'Baixa Automática Poupança' })).toBe(true);
+    expect(isInternalTransfer({ category_id: 'uuid-5', category: { name: 'Rendimento' } as any, description: 'Rendimento Poupança' })).toBe(false);
     expect(isInternalTransfer({ category_id: 'uuid-3', category: { name: '1.1.2. PIX / Transferência' } as any })).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { Transaction } from '../types';
 import { parseAmount } from '../lib/utils';
-import { isOpeningBalance, sumAmounts } from './finance';
+import { isInternalTransfer, isOpeningBalance, sumAmounts } from './finance';
 
 export interface DeductionItem {
   id: string;
@@ -117,6 +117,7 @@ export function buildComparativeReport({
   const getFiscalTotals = (yearStr: string, histKey: string, monthPrefix: string) => {
     const monthTrans = allTransactions
       .filter(t => !isOpeningBalance(t))
+      .filter(t => accountFilter !== 'all' || !isInternalTransfer(t))
       .filter(t => t.date && t.date.startsWith(monthPrefix));
 
     const filteredByAccount = monthTrans.filter(t => {
