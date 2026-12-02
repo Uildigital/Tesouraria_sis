@@ -3,6 +3,7 @@ import { NavLink, useParams } from 'react-router-dom';
 import { 
   LayoutDashboard, 
   ArrowLeftRight, 
+  CalendarCheck2,
   FileText, 
   Settings, 
   LogOut,
@@ -78,6 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const navItems = [
     { name: 'Dashboard', href: `/dashboard`, icon: LayoutDashboard },
     { name: 'Lançamentos', href: `/lancamentos`, icon: ArrowLeftRight },
+    { name: 'Contas a Pagar', href: `/contas-a-pagar`, icon: CalendarCheck2 },
     { name: 'Relatórios', href: `/relatorios`, icon: FileText },
     ...(profile?.role === 'admin' || profile?.role === 'viewer' ? [
       { name: 'Conferência', href: `/conferencia`, icon: ShieldCheck },

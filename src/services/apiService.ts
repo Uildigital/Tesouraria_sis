@@ -1,4 +1,4 @@
-import { Transaction, Category } from '../types';
+import { Transaction, Category, RecurringBill, MonthlyBillItem, BillStatus } from '../types';
 import { supabase } from '../lib/supabase';
 
 const API_BASE = '/api';
@@ -315,5 +315,101 @@ export const apiService = {
     if (error) throw error;
 
     return signed.publicUrl;
+  },
+
+  // Bills Payable (Contas a Pagar)
+  async getBills(yearMonth?: string): Promise<{
+    recurringBills: RecurringBill[];
+    monthlyItems: MonthlyBillItem[];
+    storageMode: 'structured' | 'fallback';
+  }> {
+    const query = yearMonth ? `?yearMonth=${encodeURIComponent(yearMonth)}` : '';
+    return apiFetch(`/bills${query}`, {}, { fallbackError: 'Falha ao carregar contas a pagar' });
+  },
+
+  async createRecurringBill(
+    data: Omit<RecurringBill, 'id' | 'created_at' | 'updated_at'>
+  ): Promise<{ success: boolean; item: RecurringBill }> {
+    return apiFetch(
+      '/bills/recurring',
+      { method: 'POST', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao cadastrar conta fixa' }
+    );
+  },
+
+  async bulkCreateRecurringBills(
+    items: Array<Omit<RecurringBill, 'id' | 'created_at' | 'updated_at'>>
+  ): Promise<{ success: boolean; items: RecurringBill[] }> {
+    return apiFetch(
+      '/bills/recurring',
+      { method: 'POST', body: JSON.stringify({ items }) },
+      { fallbackError: 'Falha ao importar contas fixas' }
+    );
+  },
+
+  async updateRecurringBill(
+    id: string,
+    data: Partial<Omit<RecurringBill, 'id' | 'created_at' | 'updated_at'>>
+  ): Promise<{ success: boolean; item: RecurringBill }> {
+    return apiFetch(
+      `/bills/recurring/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao atualizar conta fixa' }
+    );
+  },
+
+  async deleteRecurringBill(id: string): Promise<{ success: boolean }> {
+    return apiFetch(
+      `/bills/recurring/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      { fallbackError: 'Falha ao excluir conta fixa' }
+    );
+  },
+
+  async createMonthlyBill(data: {
+    year_month: string;
+    title: string;
+    category_id?: string | null;
+    due_day: number;
+    expected_amount?: number | null;
+    account: 'Corrente' | 'Poupança';
+    notes?: string | null;
+  }): Promise<{ success: boolean; item: MonthlyBillItem }> {
+    return apiFetch(
+      '/bills/monthly',
+      { method: 'POST', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao adicionar conta avulsa' }
+    );
+  },
+
+  async payMonthlyBill(data: {
+    id?: string | null;
+    year_month: string;
+    recurring_bill_id?: string | null;
+    title: string;
+    category_id?: string | null;
+    due_day: number;
+    expected_amount?: number | null;
+    status: BillStatus;
+    paid_amount?: number | null;
+    paid_date?: string | null;
+    transaction_id?: string | null;
+    account: 'Corrente' | 'Poupança';
+    notes?: string | null;
+    createTransaction?: boolean;
+  }): Promise<{ success: boolean; item: MonthlyBillItem; createdTransaction?: Transaction | null }> {
+    return apiFetch(
+      '/bills/monthly/pay',
+      { method: 'PUT', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao registrar baixa do pagamento' }
+    );
+  },
+
+  async deleteMonthlyBill(id: string): Promise<{ success: boolean }> {
+    return apiFetch(
+      `/bills/monthly/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      { fallbackError: 'Falha ao remover conta do mês' }
+    );
   }
 };

@@ -43,3 +43,37 @@ export interface Transaction {
   // Joined data
   category?: Category;
 }
+
+export type BillStatus = 'pending' | 'paid' | 'skipped';
+
+export interface RecurringBill {
+  id: string;
+  title: string;
+  category_id: string | null;
+  due_day: number;
+  default_amount: number | null;
+  account: 'Corrente' | 'Poupança';
+  notes: string | null;
+  is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface MonthlyBillItem {
+  id: string;
+  year_month: string; // YYYY-MM
+  recurring_bill_id: string | null;
+  title: string;
+  category_id: string | null;
+  due_day: number;
+  expected_amount: number | null;
+  status: BillStatus;
+  paid_amount: number | null;
+  paid_date: string | null;
+  transaction_id: string | null;
+  account: 'Corrente' | 'Poupança';
+  notes: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+

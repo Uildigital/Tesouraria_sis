@@ -1451,5 +1451,532 @@ app.post("/api/uploads/sign", requireAuth, requireRole('admin', 'treasurer'), as
   }
 });
 
+// --- BILLS PAYABLE (CONTAS A PAGAR) ROUTES ---
+
+function isMissingTableError(error: any): boolean {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table')
+  );
+}
+
+async function readSettingsJsonArray<T>(key: string): Promise<T[]> {
+  const { data } = await supabase
+    .from('settings')
+    .select('value')
+    .eq('key', key)
+    .maybeSingle();
+  if (!data?.value) return [];
+  try {
+    const parsed = typeof data.value === 'string' ? JSON.parse(data.value) : data.value;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeSettingsJsonArray(key: string, items: any[]): Promise<void> {
+  const { error } = await supabase
+    .from('settings')
+    .upsert({ key, value: JSON.stringify(items) }, { onConflict: 'key' });
+  if (error) throw error;
+}
+
+const recurringBillCreateSchema = z.object({
+  title: z.string().trim().min(1, 'Nome da conta é obrigatório').max(180),
+  category_id: z.string().trim().optional().nullable(),
+  due_day: z.coerce.number().int().min(1, 'Dia entre 1 e 31').max(31, 'Dia entre 1 e 31').default(10),
+  default_amount: z.union([z.coerce.number().min(0), z.null(), z.literal('')]).optional(),
+  account: z.enum(['Corrente', 'Poupança']).default('Corrente'),
+  notes: z.string().trim().max(500).optional().nullable(),
+  is_active: z.boolean().default(true)
+});
+
+const recurringBillUpdateSchema = recurringBillCreateSchema.partial();
+
+const monthlyBillCreateSchema = z.object({
+  year_month: z.string().regex(/^\d{4}-\d{2}$/, 'Mês inválido (use YYYY-MM)'),
+  title: z.string().trim().min(1, 'Nome da conta é obrigatório').max(180),
+  category_id: z.string().trim().optional().nullable(),
+  due_day: z.coerce.number().int().min(1).max(31).default(10),
+  expected_amount: z.union([z.coerce.number().min(0), z.null(), z.literal('')]).optional(),
+  account: z.enum(['Corrente', 'Poupança']).default('Corrente'),
+  notes: z.string().trim().max(500).optional().nullable()
+});
+
+const monthlyBillPaySchema = z.object({
+  id: z.string().trim().optional().nullable(),
+  year_month: z.string().regex(/^\d{4}-\d{2}$/, 'Mês inválido (use YYYY-MM)'),
+  recurring_bill_id: z.string().trim().optional().nullable(),
+  title: z.string().trim().min(1, 'Nome da conta é obrigatório').max(180),
+  category_id: z.string().trim().optional().nullable(),
+  due_day: z.coerce.number().int().min(1).max(31).default(10),
+  expected_amount: z.union([z.coerce.number().min(0), z.null(), z.literal('')]).optional(),
+  status: z.enum(['pending', 'paid', 'skipped']),
+  paid_amount: z.union([z.coerce.number().min(0), z.null(), z.literal('')]).optional(),
+  paid_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable().or(z.literal('')),
+  transaction_id: z.string().trim().optional().nullable(),
+  account: z.enum(['Corrente', 'Poupança']).default('Corrente'),
+  notes: z.string().trim().max(500).optional().nullable(),
+  createTransaction: z.boolean().optional().default(false)
+});
+
+function parseOptionalAmount(val: number | '' | null | undefined): number | null {
+  if (val === '' || val === null || val === undefined) return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? Number(n.toFixed(2)) : null;
+}
+
+app.get("/api/bills", requireAuth, async (req, res) => {
+  try {
+    const yearMonth = typeof req.query.yearMonth === 'string' ? req.query.yearMonth.trim() : '';
+    if (yearMonth && !/^\d{4}-\d{2}$/.test(yearMonth)) {
+      return res.status(400).json({ error: 'Parâmetro yearMonth inválido (use YYYY-MM).' });
+    }
+
+    const { data: recurringData, error: recErr } = await supabase
+      .from('recurring_bills')
+      .select('*')
+      .order('due_day', { ascending: true })
+      .order('title', { ascending: true });
+
+    if (recErr && isMissingTableError(recErr)) {
+      const recurringBills = await readSettingsJsonArray<any>('recurring_bills_fallback');
+      const allMonthly = await readSettingsJsonArray<any>('monthly_bill_items_fallback');
+      const monthlyItems = yearMonth
+        ? allMonthly.filter((it) => it.year_month === yearMonth)
+        : allMonthly;
+      recurringBills.sort((a, b) => (a.due_day || 10) - (b.due_day || 10) || String(a.title || '').localeCompare(String(b.title || '')));
+      return res.json({ recurringBills, monthlyItems, storageMode: 'fallback' });
+    }
+    if (recErr) throw recErr;
+
+    let monthlyQuery = supabase
+      .from('monthly_bill_items')
+      .select('*')
+      .order('due_day', { ascending: true })
+      .order('title', { ascending: true });
+
+    if (yearMonth) {
+      monthlyQuery = monthlyQuery.eq('year_month', yearMonth);
+    }
+
+    const { data: monthlyData, error: monErr } = await monthlyQuery;
+    if (monErr) throw monErr;
+
+    res.json({
+      recurringBills: (recurringData || []).map((r: any) => ({
+        ...r,
+        default_amount: r.default_amount !== null && r.default_amount !== undefined ? Number(r.default_amount) : null
+      })),
+      monthlyItems: (monthlyData || []).map((m: any) => ({
+        ...m,
+        expected_amount: m.expected_amount !== null && m.expected_amount !== undefined ? Number(m.expected_amount) : null,
+        paid_amount: m.paid_amount !== null && m.paid_amount !== undefined ? Number(m.paid_amount) : null
+      })),
+      storageMode: 'structured'
+    });
+  } catch (error: any) {
+    console.error('Get bills error:', error);
+    res.status(500).json({ error: 'Erro ao carregar contas a pagar.' });
+  }
+});
+
+app.post("/api/bills/recurring", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const isBulk = Array.isArray(req.body?.items);
+    const rawItems = isBulk ? req.body.items : [req.body];
+    if (rawItems.length === 0 || rawItems.length > 50) {
+      return res.status(400).json({ error: 'Informe entre 1 e 50 contas fixas por vez.' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const rows: any[] = [];
+    for (const raw of rawItems) {
+      const parsed = recurringBillCreateSchema.safeParse(raw);
+      if (!parsed.success) {
+        return res.status(400).json({ error: getValidationError(parsed.error) });
+      }
+      const v = parsed.data;
+      rows.push({
+        id: crypto.randomUUID(),
+        title: v.title,
+        category_id: v.category_id || null,
+        due_day: v.due_day,
+        default_amount: parseOptionalAmount(v.default_amount),
+        account: v.account,
+        notes: v.notes || null,
+        is_active: v.is_active,
+        created_at: nowIso,
+        updated_at: nowIso
+      });
+    }
+
+    const { data, error } = await supabase
+      .from('recurring_bills')
+      .insert(rows)
+      .select();
+
+    let savedRows = data || rows;
+    if (error && isMissingTableError(error)) {
+      const existing = await readSettingsJsonArray<any>('recurring_bills_fallback');
+      await writeSettingsJsonArray('recurring_bills_fallback', [...existing, ...rows]);
+      savedRows = rows;
+    } else if (error) {
+      throw error;
+    }
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      isBulk ? 'Importou Contas Fixas' : 'Criou Conta Fixa',
+      `Por "${authUser.full_name}": ${rows.map((r) => r.title).join(', ')}`
+    );
+
+    res.json({ success: true, item: savedRows[0], items: savedRows });
+  } catch (error: any) {
+    console.error('Create recurring bill error:', error);
+    res.status(500).json({ error: 'Erro ao criar conta fixa.' });
+  }
+});
+
+app.put("/api/bills/recurring/:id", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const parsed = recurringBillUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const v = parsed.data;
+    const updates: Record<string, any> = { updated_at: new Date().toISOString() };
+    if (v.title !== undefined) updates.title = v.title;
+    if (v.category_id !== undefined) updates.category_id = v.category_id || null;
+    if (v.due_day !== undefined) updates.due_day = v.due_day;
+    if (v.default_amount !== undefined) updates.default_amount = parseOptionalAmount(v.default_amount);
+    if (v.account !== undefined) updates.account = v.account;
+    if (v.notes !== undefined) updates.notes = v.notes || null;
+    if (v.is_active !== undefined) updates.is_active = v.is_active;
+
+    const { data, error } = await supabase
+      .from('recurring_bills')
+      .update(updates)
+      .eq('id', id)
+      .select()
+      .single();
+
+    let updatedItem = data;
+    if (error && isMissingTableError(error)) {
+      const existing = await readSettingsJsonArray<any>('recurring_bills_fallback');
+      const idx = existing.findIndex((r) => r.id === id);
+      if (idx === -1) return res.status(404).json({ error: 'Conta fixa não encontrada.' });
+      existing[idx] = { ...existing[idx], ...updates };
+      await writeSettingsJsonArray('recurring_bills_fallback', existing);
+      updatedItem = existing[idx];
+    } else if (error) {
+      throw error;
+    }
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Atualizou Conta Fixa',
+      `Por "${authUser.full_name}": ${updatedItem?.title || id}`
+    );
+
+    res.json({ success: true, item: updatedItem });
+  } catch (error: any) {
+    console.error('Update recurring bill error:', error);
+    res.status(500).json({ error: 'Erro ao atualizar conta fixa.' });
+  }
+});
+
+app.delete("/api/bills/recurring/:id", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const { error } = await supabase
+      .from('recurring_bills')
+      .delete()
+      .eq('id', id);
+
+    if (error && isMissingTableError(error)) {
+      const existing = await readSettingsJsonArray<any>('recurring_bills_fallback');
+      await writeSettingsJsonArray('recurring_bills_fallback', existing.filter((r) => r.id !== id));
+    } else if (error) {
+      throw error;
+    }
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Excluiu Conta Fixa',
+      `Por "${authUser.full_name}": ID ${id}`
+    );
+
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error('Delete recurring bill error:', error);
+    res.status(500).json({ error: 'Erro ao excluir conta fixa.' });
+  }
+});
+
+app.post("/api/bills/monthly", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const parsed = monthlyBillCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const v = parsed.data;
+    const nowIso = new Date().toISOString();
+    const row = {
+      id: crypto.randomUUID(),
+      year_month: v.year_month,
+      recurring_bill_id: null,
+      title: v.title,
+      category_id: v.category_id || null,
+      due_day: v.due_day,
+      expected_amount: parseOptionalAmount(v.expected_amount),
+      status: 'pending' as const,
+      paid_amount: null,
+      paid_date: null,
+      transaction_id: null,
+      account: v.account,
+      notes: v.notes || null,
+      created_at: nowIso,
+      updated_at: nowIso
+    };
+
+    const { data, error } = await supabase
+      .from('monthly_bill_items')
+      .insert([row])
+      .select()
+      .single();
+
+    let saved = data || row;
+    if (error && isMissingTableError(error)) {
+      const existing = await readSettingsJsonArray<any>('monthly_bill_items_fallback');
+      await writeSettingsJsonArray('monthly_bill_items_fallback', [...existing, row]);
+      saved = row;
+    } else if (error) {
+      throw error;
+    }
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Criou Conta Avulsa',
+      `Por "${authUser.full_name}": ${v.title} (${v.year_month})`
+    );
+
+    res.json({ success: true, item: saved });
+  } catch (error: any) {
+    console.error('Create monthly bill error:', error);
+    res.status(500).json({ error: 'Erro ao criar conta avulsa do mês.' });
+  }
+});
+
+app.put("/api/bills/monthly/pay", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const parsed = monthlyBillPaySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const authUser = req.authUser!;
+    const v = parsed.data;
+    const nowIso = new Date().toISOString();
+    const paidAmount = parseOptionalAmount(v.paid_amount);
+    const expectedAmount = parseOptionalAmount(v.expected_amount);
+    const paidDate = v.paid_date ? v.paid_date : null;
+    let finalTransactionId = v.transaction_id || null;
+    let createdTransaction: any = null;
+
+    if (v.status === 'paid' && v.createTransaction) {
+      if (!paidAmount || paidAmount <= 0) {
+        return res.status(400).json({ error: 'Informe um valor pago maior que zero para criar o lançamento no caixa.' });
+      }
+      if (!paidDate) {
+        return res.status(400).json({ error: 'Informe a data do pagamento para criar o lançamento no caixa.' });
+      }
+      if (!v.category_id) {
+        return res.status(400).json({ error: 'Selecione uma categoria para criar o lançamento no caixa.' });
+      }
+
+      const txPayload = {
+        id: crypto.randomUUID(),
+        date: paidDate,
+        time: null,
+        description: v.title,
+        amount: paidAmount,
+        type: 'expense',
+        category_id: v.category_id,
+        account: v.account,
+        observation: v.notes ? `[Contas a Pagar] ${v.notes}` : '[Contas a Pagar] Baixa mensal registrada',
+        attachment_url: null,
+        user_id: authUser.id,
+        status: 'completed'
+      };
+
+      const { data: txData, error: txErr } = await supabase
+        .from('transactions')
+        .insert([txPayload])
+        .select()
+        .single();
+      if (txErr) throw txErr;
+
+      finalTransactionId = txData.id;
+      createdTransaction = txData;
+    }
+
+    const payload = {
+      year_month: v.year_month,
+      recurring_bill_id: v.recurring_bill_id || null,
+      title: v.title,
+      category_id: v.category_id || null,
+      due_day: v.due_day,
+      expected_amount: expectedAmount,
+      status: v.status,
+      paid_amount: v.status === 'paid' ? paidAmount : null,
+      paid_date: v.status === 'paid' ? paidDate : null,
+      transaction_id: v.status === 'paid' ? finalTransactionId : null,
+      account: v.account,
+      notes: v.notes || null,
+      updated_at: nowIso
+    };
+
+    let savedItem: any = null;
+    let useFallback = false;
+
+    if (v.id) {
+      const { data, error } = await supabase
+        .from('monthly_bill_items')
+        .update(payload)
+        .eq('id', v.id)
+        .select()
+        .single();
+      if (error && isMissingTableError(error)) {
+        useFallback = true;
+      } else if (error) {
+        throw error;
+      } else {
+        savedItem = data;
+      }
+    } else if (v.recurring_bill_id) {
+      const { data: existingRow, error: findErr } = await supabase
+        .from('monthly_bill_items')
+        .select('id')
+        .eq('year_month', v.year_month)
+        .eq('recurring_bill_id', v.recurring_bill_id)
+        .maybeSingle();
+
+      if (findErr && isMissingTableError(findErr)) {
+        useFallback = true;
+      } else if (findErr) {
+        throw findErr;
+      } else if (existingRow?.id) {
+        const { data, error } = await supabase
+          .from('monthly_bill_items')
+          .update(payload)
+          .eq('id', existingRow.id)
+          .select()
+          .single();
+        if (error) throw error;
+        savedItem = data;
+      } else {
+        const { data, error } = await supabase
+          .from('monthly_bill_items')
+          .insert([{ id: crypto.randomUUID(), created_at: nowIso, ...payload }])
+          .select()
+          .single();
+        if (error) throw error;
+        savedItem = data;
+      }
+    } else {
+      const { data, error } = await supabase
+        .from('monthly_bill_items')
+        .insert([{ id: crypto.randomUUID(), created_at: nowIso, ...payload }])
+        .select()
+        .single();
+      if (error && isMissingTableError(error)) {
+        useFallback = true;
+      } else if (error) {
+        throw error;
+      } else {
+        savedItem = data;
+      }
+    }
+
+    if (useFallback) {
+      const all = await readSettingsJsonArray<any>('monthly_bill_items_fallback');
+      const idx = v.id
+        ? all.findIndex((it) => it.id === v.id)
+        : v.recurring_bill_id
+          ? all.findIndex((it) => it.year_month === v.year_month && it.recurring_bill_id === v.recurring_bill_id)
+          : -1;
+
+      if (idx >= 0) {
+        all[idx] = { ...all[idx], ...payload };
+        savedItem = all[idx];
+      } else {
+        savedItem = { id: crypto.randomUUID(), created_at: nowIso, ...payload };
+        all.push(savedItem);
+      }
+      await writeSettingsJsonArray('monthly_bill_items_fallback', all);
+    }
+
+    const actionLabel =
+      v.status === 'paid'
+        ? 'Registrou Pagamento de Conta'
+        : v.status === 'skipped'
+          ? 'Marcou Conta como Dispensada'
+          : 'Reabriu Conta para Pendente';
+
+    await logAction(
+      authUser.email,
+      actionLabel,
+      `Por "${authUser.full_name}": ${v.title} (${v.year_month})${paidAmount ? ` — R$ ${paidAmount.toFixed(2)}` : ''}${createdTransaction ? ' [Lançada no caixa]' : ''}`
+    );
+
+    res.json({ success: true, item: savedItem, createdTransaction });
+  } catch (error: any) {
+    console.error('Pay monthly bill error:', error);
+    res.status(500).json({ error: 'Erro ao atualizar status do pagamento.' });
+  }
+});
+
+app.delete("/api/bills/monthly/:id", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const { error } = await supabase
+      .from('monthly_bill_items')
+      .delete()
+      .eq('id', id);
+
+    if (error && isMissingTableError(error)) {
+      const existing = await readSettingsJsonArray<any>('monthly_bill_items_fallback');
+      await writeSettingsJsonArray('monthly_bill_items_fallback', existing.filter((m) => m.id !== id));
+    } else if (error) {
+      throw error;
+    }
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Removeu Conta Mensal',
+      `Por "${authUser.full_name}": ID ${id}`
+    );
+
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error('Delete monthly bill error:', error);
+    res.status(500).json({ error: 'Erro ao excluir conta do mês.' });
+  }
+});
+
 export { app };
 export default app;
