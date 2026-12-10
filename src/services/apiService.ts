@@ -369,6 +369,16 @@ export const apiService = {
     );
   },
 
+  async bulkUpdateRecurringSchedule(
+    items: Array<{ id: string; due_day: number; default_amount?: number | null }>
+  ): Promise<{ success: boolean; updatedCount: number }> {
+    return apiFetch(
+      '/bills/recurring/bulk-schedule',
+      { method: 'PUT', body: JSON.stringify({ items }) },
+      { fallbackError: 'Falha ao atualizar vencimentos' }
+    );
+  },
+
   async deleteRecurringBill(id: string): Promise<{ success: boolean }> {
     return apiFetch(
       `/bills/recurring/${encodeURIComponent(id)}`,
@@ -390,6 +400,25 @@ export const apiService = {
       '/bills/monthly',
       { method: 'POST', body: JSON.stringify(data) },
       { fallbackError: 'Falha ao adicionar conta avulsa' }
+    );
+  },
+
+  async updateMonthlyBill(
+    id: string,
+    data: Partial<{
+      year_month: string;
+      title: string;
+      category_id: string | null;
+      due_day: number;
+      expected_amount: number | null;
+      account: 'Corrente' | 'Poupança';
+      notes: string | null;
+    }>
+  ): Promise<{ success: boolean; item: MonthlyBillItem }> {
+    return apiFetch(
+      `/bills/monthly/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao atualizar conta do mês' }
     );
   },
 

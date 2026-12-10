@@ -132,14 +132,20 @@ export const BillsPayable: React.FC = () => {
   });
 
   const [showAdHocModal, setShowAdHocModal] = useState(false);
+  const [editingAdHocId, setEditingAdHocId] = useState<string | null>(null);
   const [adHocForm, setAdHocForm] = useState({
     title: '',
     category_id: '',
-    due_day: String(now.getDate()),
+    due_date: getDueDateIso(now.getFullYear(), now.getMonth(), now.getDate()),
     expected_amount: '',
     account: 'Corrente' as 'Corrente' | 'Poupança',
     notes: '',
   });
+
+  const [showBulkScheduleModal, setShowBulkScheduleModal] = useState(false);
+  const [bulkScheduleRows, setBulkScheduleRows] = useState<
+    Array<{ id: string; title: string; due_day: string; default_amount: string }>
+  >([]);
 
   const [payModalBill, setPayModalBill] = useState<UnifiedBillRow | null>(null);
   const [payMode, setPayMode] = useState<PayMode>('create_tx');
@@ -155,6 +161,7 @@ export const BillsPayable: React.FC = () => {
   const [showImportModal, setShowImportModal] = useState(false);
   const [importSelectedIds, setImportSelectedIds] = useState<string[]>([]);
   const [importDueDay, setImportDueDay] = useState('10');
+  const [importDueDays, setImportDueDays] = useState<Record<string, string>>({});
 
   const fetchData = async (targetYm = yearMonth) => {
     setLoading(true);
@@ -278,12 +285,14 @@ export const BillsPayable: React.FC = () => {
       if (saved) consumedMonthlyIds.add(saved.id);
 
       const status: BillStatus = saved?.status || 'pending';
-      const dueDay = saved?.due_day ?? rec.due_day;
+      const dueDay = status === 'pending' ? rec.due_day : saved?.due_day ?? rec.due_day;
       const dueDateIso = getDueDateIso(selectedYear, selectedMonth, dueDay);
       const title = status === 'pending' ? rec.title : saved?.title || rec.title;
       const categoryId = status === 'pending' ? rec.category_id : saved?.category_id ?? rec.category_id;
       const expectedAmount =
-        saved?.expected_amount !== undefined && saved?.expected_amount !== null
+        status === 'pending'
+          ? rec.default_amount
+          : saved?.expected_amount !== undefined && saved?.expected_amount !== null
           ? saved.expected_amount
           : rec.default_amount;
       const isOverdue = status === 'pending' && dueDateIso < todayIso;
@@ -542,6 +551,11 @@ export const BillsPayable: React.FC = () => {
       .map((c) => c.id);
     setImportSelectedIds(suggested);
     setImportDueDay('10');
+    const initialDays: Record<string, string> = {};
+    for (const c of importableCategories) {
+      initialDays[c.id] = '10';
+    }
+    setImportDueDays(initialDays);
     setShowImportModal(true);
   };
 
@@ -552,19 +566,26 @@ export const BillsPayable: React.FC = () => {
     }
     setSubmitting(true);
     try {
-      const dueDayNum = Math.min(31, Math.max(1, Number(importDueDay) || 10));
+      const fallbackDay = Math.min(31, Math.max(1, Number(importDueDay) || 10));
       const itemsToCreate = importSelectedIds
         .map((id) => categoryMap.get(id))
         .filter((c): c is Category => Boolean(c))
-        .map((cat) => ({
-          title: cat.name,
-          category_id: cat.id,
-          due_day: dueDayNum,
-          default_amount: null,
-          account: 'Corrente' as const,
-          notes: null,
-          is_active: true,
-        }));
+        .map((cat) => {
+          const customDay = Number(importDueDays[cat.id]);
+          const dueDayNum =
+            Number.isFinite(customDay) && customDay >= 1 && customDay <= 31
+              ? Math.floor(customDay)
+              : fallbackDay;
+          return {
+            title: cat.name,
+            category_id: cat.id,
+            due_day: dueDayNum,
+            default_amount: null,
+            account: 'Corrente' as const,
+            notes: null,
+            is_active: true,
+          };
+        });
 
       await apiService.bulkCreateRecurringBills(itemsToCreate);
       toast.success(`${itemsToCreate.length} conta(s) fixa(s) cadastrada(s) com sucesso!`);
@@ -577,39 +598,123 @@ export const BillsPayable: React.FC = () => {
     }
   };
 
+  // --- AJUSTAR VENCIMENTOS EM LOTE ---
+  const openBulkScheduleModal = () => {
+    setBulkScheduleRows(
+      recurringBills.map((r) => ({
+        id: r.id,
+        title: r.title,
+        due_day: String(r.due_day || 10),
+        default_amount: r.default_amount !== null && r.default_amount > 0 ? String(r.default_amount) : '',
+      }))
+    );
+    setShowBulkScheduleModal(true);
+  };
+
+  const handleSaveBulkSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (bulkScheduleRows.length === 0) return;
+    setSubmitting(true);
+    try {
+      const payload = bulkScheduleRows.map((row) => ({
+        id: row.id,
+        due_day: Math.min(31, Math.max(1, Number(row.due_day) || 10)),
+        default_amount: row.default_amount.trim() ? parseAmount(row.default_amount) : null,
+      }));
+      await apiService.bulkUpdateRecurringSchedule(payload);
+      toast.success('Datas de vencimento atualizadas com sucesso!');
+      setShowBulkScheduleModal(false);
+      await fetchData(yearMonth);
+    } catch (err: any) {
+      toast.error(err.message || 'Erro ao salvar vencimentos.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openEditRowFromMonthly = (row: UnifiedBillRow) => {
+    if (row.isRecurring && row.recurringBillId) {
+      const rec = recurringBills.find((r) => r.id === row.recurringBillId);
+      if (rec) {
+        openEditRecurringModal(rec);
+        return;
+      }
+    }
+    if (row.monthlyItemId) {
+      setEditingAdHocId(row.monthlyItemId);
+      setAdHocForm({
+        title: row.title,
+        category_id: row.category_id || '',
+        due_date: row.dueDateIso,
+        expected_amount:
+          row.expected_amount !== null && row.expected_amount > 0 ? String(row.expected_amount) : '',
+        account: row.account || 'Corrente',
+        notes: row.notes || '',
+      });
+      setShowAdHocModal(true);
+    }
+  };
+
   // --- CONTA AVULSA DO MÊS ---
-  const handleCreateAdHoc = async (e: React.FormEvent) => {
+  const openNewAdHocModal = () => {
+    setEditingAdHocId(null);
+    setAdHocForm({
+      title: '',
+      category_id: '',
+      due_date: getDueDateIso(selectedYear, selectedMonth, Math.min(28, now.getDate())),
+      expected_amount: '',
+      account: 'Corrente',
+      notes: '',
+    });
+    setShowAdHocModal(true);
+  };
+
+  const handleSaveAdHoc = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adHocForm.title.trim()) {
       toast.error('Informe o nome da conta.');
       return;
     }
+    if (!adHocForm.due_date || !/^\d{4}-\d{2}-\d{2}$/.test(adHocForm.due_date)) {
+      toast.error('Informe uma data de vencimento válida.');
+      return;
+    }
+    const [yStr, mStr, dStr] = adHocForm.due_date.split('-');
+    const targetYearMonth = `${yStr}-${mStr}`;
+    const dueDayNum = Math.min(31, Math.max(1, Number(dStr) || 10));
+
     setSubmitting(true);
     try {
-      await apiService.createMonthlyBill({
-        year_month: yearMonth,
+      const payload = {
+        year_month: targetYearMonth,
         title: adHocForm.title.trim(),
         category_id: adHocForm.category_id || null,
-        due_day: Math.min(31, Math.max(1, Number(adHocForm.due_day) || 10)),
+        due_day: dueDayNum,
         expected_amount: adHocForm.expected_amount.trim()
           ? parseAmount(adHocForm.expected_amount)
           : null,
         account: adHocForm.account,
         notes: adHocForm.notes.trim() || null,
-      });
-      toast.success(`Conta avulsa adicionada em ${MONTH_NAMES_PT[selectedMonth]}/${selectedYear}.`);
+      };
+
+      if (editingAdHocId) {
+        await apiService.updateMonthlyBill(editingAdHocId, payload);
+        toast.success('Conta atualizada com sucesso!');
+      } else {
+        await apiService.createMonthlyBill(payload);
+        toast.success(`Conta avulsa adicionada com vencimento em ${formatDate(adHocForm.due_date)}.`);
+      }
+
       setShowAdHocModal(false);
-      setAdHocForm({
-        title: '',
-        category_id: '',
-        due_day: String(new Date().getDate()),
-        expected_amount: '',
-        account: 'Corrente',
-        notes: '',
-      });
-      await fetchData(yearMonth);
+      setEditingAdHocId(null);
+      if (targetYearMonth !== yearMonth) {
+        setSelectedYear(Number(yStr));
+        setSelectedMonth(Number(mStr) - 1);
+      } else {
+        await fetchData(yearMonth);
+      }
     } catch (err: any) {
-      toast.error(err.message || 'Erro ao criar conta avulsa.');
+      toast.error(err.message || 'Erro ao salvar conta avulsa.');
     } finally {
       setSubmitting(false);
     }
@@ -821,6 +926,15 @@ export const BillsPayable: React.FC = () => {
 
         {canEdit && (
           <div className="flex flex-wrap items-center gap-2">
+            {recurringBills.length > 0 && (
+              <button
+                onClick={openBulkScheduleModal}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-100"
+              >
+                <Calendar size={16} />
+                Ajustar Vencimentos
+              </button>
+            )}
             {importableCategories.length > 0 && (
               <button
                 onClick={openImportCategoriesModal}
@@ -831,17 +945,7 @@ export const BillsPayable: React.FC = () => {
               </button>
             )}
             <button
-              onClick={() => {
-                setAdHocForm({
-                  title: '',
-                  category_id: '',
-                  due_day: String(new Date().getDate()),
-                  expected_amount: '',
-                  account: 'Corrente',
-                  notes: '',
-                });
-                setShowAdHocModal(true);
-              }}
+              onClick={openNewAdHocModal}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
             >
               <Plus size={16} />
@@ -1178,10 +1282,23 @@ export const BillsPayable: React.FC = () => {
                           </div>
 
                           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500">
-                            <span className="inline-flex items-center gap-1">
-                              <Calendar size={12} />
-                              Venc.: {formatDate(row.dueDateIso)}
-                            </span>
+                            {canEdit ? (
+                              <button
+                                type="button"
+                                onClick={() => openEditRowFromMonthly(row)}
+                                title="Clique para alterar a data de vencimento ou editar a conta"
+                                className="inline-flex items-center gap-1 rounded px-1 -ml-1 font-medium text-zinc-700 hover:bg-zinc-100 hover:text-emerald-700 transition-colors"
+                              >
+                                <Calendar size={12} />
+                                Venc.: {formatDate(row.dueDateIso)}
+                                <Pencil size={10} className="opacity-60" />
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar size={12} />
+                                Venc.: {formatDate(row.dueDateIso)}
+                              </span>
+                            )}
                             <span>• {getCategoryDisplayName(row.category_id)}</span>
                             <span>• {row.account}</span>
                             {row.status === 'paid' && row.paid_date && (
@@ -1264,6 +1381,14 @@ export const BillsPayable: React.FC = () => {
                                 >
                                   <CheckCircle2 size={14} />
                                   Dar Baixa
+                                </button>
+                                <button
+                                  onClick={() => openEditRowFromMonthly(row)}
+                                  disabled={submitting}
+                                  title="Editar vencimento / valor previsto"
+                                  className="rounded-lg border border-zinc-200 p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                                >
+                                  <Pencil size={14} />
                                 </button>
                                 <button
                                   onClick={() => handleChangeBillStatus(row, 'skipped')}
@@ -1786,26 +1911,31 @@ export const BillsPayable: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL 3: NOVA CONTA AVULSA (SÓ ESTE MÊS) */}
+      {/* MODAL 3: NOVA / EDITAR CONTA AVULSA (SÓ ESTE MÊS) */}
       {showAdHocModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
               <div>
-                <h3 className="text-lg font-bold text-zinc-900">Nova Conta Avulsa</h3>
+                <h3 className="text-lg font-bold text-zinc-900">
+                  {editingAdHocId ? 'Editar Conta Avulsa' : 'Nova Conta Avulsa'}
+                </h3>
                 <p className="text-xs text-zinc-500">
-                  Válida apenas para {MONTH_NAMES_PT[selectedMonth]}/{selectedYear}
+                  Escolha a data exata de vencimento desta conta pontual.
                 </p>
               </div>
               <button
-                onClick={() => setShowAdHocModal(false)}
+                onClick={() => {
+                  setShowAdHocModal(false);
+                  setEditingAdHocId(null);
+                }}
                 className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <form onSubmit={handleCreateAdHoc} className="mt-4 space-y-4">
+            <form onSubmit={handleSaveAdHoc} className="mt-4 space-y-4">
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-700">
                   Descrição da Conta <span className="text-rose-500">*</span>
@@ -1839,14 +1969,12 @@ export const BillsPayable: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-zinc-700">
-                    Dia de Vencimento
+                    Data de Vencimento <span className="text-rose-500">*</span>
                   </label>
                   <input
-                    type="number"
-                    min={1}
-                    max={31}
-                    value={adHocForm.due_day}
-                    onChange={(e) => setAdHocForm({ ...adHocForm, due_day: e.target.value })}
+                    type="date"
+                    value={adHocForm.due_date}
+                    onChange={(e) => setAdHocForm({ ...adHocForm, due_date: e.target.value })}
                     required
                     className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                   />
@@ -1880,7 +2008,10 @@ export const BillsPayable: React.FC = () => {
               <div className="flex justify-end gap-2 border-t border-zinc-100 pt-4">
                 <button
                   type="button"
-                  onClick={() => setShowAdHocModal(false)}
+                  onClick={() => {
+                    setShowAdHocModal(false);
+                    setEditingAdHocId(null);
+                  }}
                   className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
                 >
                   Cancelar
@@ -1891,7 +2022,100 @@ export const BillsPayable: React.FC = () => {
                   className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {submitting && <Loader2 size={15} className="animate-spin" />}
-                  Adicionar ao Mês
+                  {editingAdHocId ? 'Salvar Alterações' : 'Adicionar ao Mês'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3B: AJUSTAR VENCIMENTOS EM LOTE (TODAS AS CONTAS FIXAS) */}
+      {showBulkScheduleModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-zinc-100 p-5">
+              <div>
+                <h3 className="text-lg font-bold text-zinc-900">
+                  Ajustar Datas de Vencimento das Contas Fixas
+                </h3>
+                <p className="text-xs text-zinc-500">
+                  Defina o dia exato de vencimento (1 a 31) e, se desejar, o valor previsto de cada conta fixa mensal.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowBulkScheduleModal(false)}
+                className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveBulkSchedule} className="flex flex-1 flex-col overflow-hidden">
+              <div className="grid grid-cols-12 gap-2 border-b border-zinc-100 bg-zinc-50 px-5 py-2.5 text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                <div className="col-span-6">Conta Fixa</div>
+                <div className="col-span-3 text-center">Dia Venc. (1-31)</div>
+                <div className="col-span-3 text-right">Valor Previsto</div>
+              </div>
+
+              <div className="flex-1 divide-y divide-zinc-100 overflow-y-auto px-5 py-2">
+                {bulkScheduleRows.map((row, idx) => (
+                  <div key={row.id} className="grid grid-cols-12 items-center gap-2 py-2.5">
+                    <div className="col-span-6 truncate text-sm font-medium text-zinc-900" title={row.title}>
+                      {row.title}
+                    </div>
+                    <div className="col-span-3 flex justify-center">
+                      <input
+                        type="number"
+                        min={1}
+                        max={31}
+                        required
+                        value={row.due_day}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setBulkScheduleRows((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, due_day: val } : item))
+                          );
+                        }}
+                        className="w-20 rounded-lg border border-zinc-200 px-2 py-1.5 text-center text-sm font-semibold text-zinc-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div className="col-span-3">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="Variável"
+                        value={row.default_amount}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setBulkScheduleRows((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, default_amount: val } : item
+                            )
+                          );
+                        }}
+                        className="w-full rounded-lg border border-zinc-200 px-2.5 py-1.5 text-right text-sm text-zinc-800 placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-zinc-100 p-4">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkScheduleModal(false)}
+                  className="rounded-lg border border-zinc-200 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {submitting && <Loader2 size={15} className="animate-spin" />}
+                  Salvar Vencimentos
                 </button>
               </div>
             </form>
@@ -1907,7 +2131,7 @@ export const BillsPayable: React.FC = () => {
               <div>
                 <h3 className="text-lg font-bold text-zinc-900">Importar Contas das Categorias</h3>
                 <p className="text-xs text-zinc-500">
-                  Marque quais categorias de despesa da igreja são pagas todo mês. Depois você pode ajustar o dia e valor previsto de cada uma.
+                  Marque as contas fixas e já informe o dia de vencimento individual de cada uma.
                 </p>
               </div>
               <button
@@ -1920,13 +2144,23 @@ export const BillsPayable: React.FC = () => {
 
             <div className="border-b border-zinc-100 bg-zinc-50 px-5 py-3 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <label className="text-xs font-medium text-zinc-700">Dia de vencimento padrão:</label>
+                <label className="text-xs font-medium text-zinc-700">Aplicar dia padrão:</label>
                 <input
                   type="number"
                   min={1}
                   max={31}
                   value={importDueDay}
-                  onChange={(e) => setImportDueDay(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setImportDueDay(val);
+                    setImportDueDays((prev) => {
+                      const next: Record<string, string> = {};
+                      for (const c of importableCategories) {
+                        next[c.id] = val;
+                      }
+                      return { ...prev, ...next };
+                    });
+                  }}
                   className="w-16 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-center text-sm"
                 />
               </div>
@@ -1951,31 +2185,47 @@ export const BillsPayable: React.FC = () => {
               {importableCategories.map((cat) => {
                 const checked = importSelectedIds.includes(cat.id);
                 return (
-                  <label
+                  <div
                     key={cat.id}
-                    className="flex cursor-pointer items-center gap-3 py-2.5 hover:bg-zinc-50 rounded-lg px-2"
+                    className="flex items-center justify-between gap-3 py-2.5 hover:bg-zinc-50 rounded-lg px-2"
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() =>
-                        setImportSelectedIds((prev) =>
-                          prev.includes(cat.id)
-                            ? prev.filter((id) => id !== cat.id)
-                            : [...prev, cat.id]
-                        )
-                      }
-                      className="h-4 w-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-zinc-900">{cat.name}</div>
-                      {cat.parent_id && (
-                        <div className="text-xs text-zinc-500">
-                          {categoryMap.get(cat.parent_id)?.name}
-                        </div>
-                      )}
+                    <label className="flex flex-1 cursor-pointer items-center gap-3 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setImportSelectedIds((prev) =>
+                            prev.includes(cat.id)
+                              ? prev.filter((id) => id !== cat.id)
+                              : [...prev, cat.id]
+                          )
+                        }
+                        className="h-4 w-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium text-zinc-900">{cat.name}</div>
+                        {cat.parent_id && (
+                          <div className="text-xs text-zinc-500">
+                            {categoryMap.get(cat.parent_id)?.name}
+                          </div>
+                        )}
+                      </div>
+                    </label>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[11px] text-zinc-500">Dia</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={31}
+                        disabled={!checked}
+                        value={importDueDays[cat.id] ?? importDueDay}
+                        onChange={(e) =>
+                          setImportDueDays((prev) => ({ ...prev, [cat.id]: e.target.value }))
+                        }
+                        className="w-14 rounded-lg border border-zinc-200 bg-white px-1.5 py-1 text-center text-xs font-semibold text-zinc-800 disabled:bg-zinc-100 disabled:text-zinc-400"
+                      />
                     </div>
-                  </label>
+                  </div>
                 );
               })}
             </div>
