@@ -44,7 +44,7 @@ import { apiService } from '../services/apiService';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { formatCurrency, formatDate, cn, parseAmount } from '../lib/utils';
-import { isInternalTransfer, isOpeningBalance, sumAmounts } from '../domain/finance';
+import { formatYearMonth, isInternalTransfer, isOpeningBalance, sumAmounts } from '../domain/finance';
 import { buildComparativeReport, DeductionItem } from '../domain/reportsCalculator';
 import { exportAssemblyPresentationPDF, exportReportToPDF } from '../services/pdfExportService';
 import { Transaction, Category } from '../types';
@@ -55,8 +55,9 @@ export type { DeductionItem };
 export const Reports: React.FC = () => {
   const { canEdit, profile } = useAuth();
   const { settings } = useSettings();
-  const currentYearStr = new Date().getFullYear().toString();
-  const currentMonthStr = new Date().toISOString().slice(0, 7);
+  const nowDate = new Date();
+  const currentYearStr = nowDate.getFullYear().toString();
+  const currentMonthStr = formatYearMonth(nowDate.getFullYear(), nowDate.getMonth());
 
   const [periodMode, setPeriodMode] = useState<'month' | 'year' | 'compare'>('month');
   const [month, setMonth] = useState(currentMonthStr);
@@ -191,8 +192,9 @@ export const Reports: React.FC = () => {
 
       setTransactions(filtered || []);
       setCategories(catData || []);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error fetching report data:', error);
+      toast.error('Erro ao carregar dados do relatório: ' + (error?.message || 'tente novamente'));
     } finally {
       setLoading(false);
     }
@@ -398,12 +400,14 @@ export const Reports: React.FC = () => {
     };
   }, [allTransactions, categories, activeDeductionYear, isFiscalDec, periodMode]);
 
-  // Helper to get all descendants of a category
-  const getDescendantIds = (catId: string, allCats: Category[]): string[] => {
-    const children = allCats.filter(c => c.parent_id === catId);
+  // Helper to get all descendants of a category (protegido contra ciclos)
+  const getDescendantIds = (catId: string, allCats: Category[], visited = new Set<string>()): string[] => {
+    if (visited.has(catId)) return [];
+    visited.add(catId);
+    const children = allCats.filter(c => c.parent_id === catId && !visited.has(c.id));
     let ids = children.map(c => c.id);
     children.forEach(child => {
-      ids = [...ids, ...getDescendantIds(child.id, allCats)];
+      ids = [...ids, ...getDescendantIds(child.id, allCats, visited)];
     });
     return ids;
   };
@@ -572,20 +576,21 @@ export const Reports: React.FC = () => {
     };
   }, [filteredTransactions]);
 
-  // Top categories for annual overview
+  // Top categories for annual overview (excluindo transferências internas e saldo inicial, com soma em centavos)
   const topCategories = useMemo(() => {
     const expenseMap = new Map<string, number>();
     const incomeMap = new Map<string, number>();
 
-    filteredTransactions.forEach(t => {
-      const name = t.category?.name || 'Sem categoria';
-      const val = parseAmount(t.amount);
-      if (t.type === 'expense') {
-        expenseMap.set(name, (expenseMap.get(name) || 0) + val);
-      } else {
-        incomeMap.set(name, (incomeMap.get(name) || 0) + val);
-      }
-    });
+    filteredTransactions
+      .filter(t => !isOpeningBalance(t) && (accountFilter !== 'all' || !isInternalTransfer(t)))
+      .forEach(t => {
+        const name = t.category?.name || 'Sem categoria';
+        if (t.type === 'expense') {
+          expenseMap.set(name, sumAmounts([expenseMap.get(name) || 0, t.amount]));
+        } else {
+          incomeMap.set(name, sumAmounts([incomeMap.get(name) || 0, t.amount]));
+        }
+      });
 
     const topExpenses = Array.from(expenseMap.entries())
       .map(([name, total]) => ({ name, total }))
@@ -598,7 +603,7 @@ export const Reports: React.FC = () => {
       .slice(0, 5);
 
     return { topExpenses, topIncomes };
-  }, [filteredTransactions]);
+  }, [filteredTransactions, accountFilter]);
 
   // ==========================================
   // COMPARATIVO ANUAL (YEAR-OVER-YEAR FISCAL)
@@ -685,7 +690,7 @@ export const Reports: React.FC = () => {
           <h2 className="font-display text-4xl font-bold tracking-tight text-zinc-900">Relatórios</h2>
           <p className="mt-1 text-zinc-500">Análise detalhada, transparência e comparativos financeiros.</p>
         </div>
-        <div className="flex flex-wrap gap-2.5">
+        <div className="flex flex-wrap gap-2.5 print:hidden">
           <button
             onClick={() => window.print()}
             className="flex items-center justify-center rounded-2xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-bold text-zinc-600 hover:bg-zinc-50 transition-all cursor-pointer shadow-2xs"
@@ -714,7 +719,7 @@ export const Reports: React.FC = () => {
         </div>
       </div>
 
-      <div className="premium-card p-8">
+      <div className="premium-card p-5 sm:p-8 print:border-none print:shadow-none print:p-0">
         {/* Filtros e Seletores Principais */}
         <div className="mb-8 flex flex-col gap-8 border-b border-zinc-100 pb-8">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
@@ -1966,8 +1971,8 @@ export const Reports: React.FC = () => {
                 )}
 
                 {/* Tabela de Itens Lançados do Ano Ativo */}
-                <div className="overflow-hidden rounded-xl border border-zinc-200">
-                  <table className="w-full text-left text-xs">
+                <div className="overflow-x-auto rounded-xl border border-zinc-200">
+                  <table className="w-full min-w-[600px] text-left text-xs">
                     <thead className="bg-zinc-100 text-[10px] font-bold uppercase tracking-wider text-zinc-600 border-b border-zinc-200">
                       <tr>
                         <th className="px-3.5 py-2.5">Descrição / Motivo ({activeDeductionYear})</th>
@@ -2225,7 +2230,7 @@ export const Reports: React.FC = () => {
                           <span className="font-bold text-zinc-800 text-sm">Conta Corrente</span>
                           <span className="text-xs text-zinc-500">{accountSummary.corrente.count} lançamentos</span>
                         </div>
-                        <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                           <div>
                             <span className="text-zinc-400 block text-[10px] uppercase font-bold">Entradas</span>
                             <span className="font-semibold text-emerald-600">+{formatCurrency(accountSummary.corrente.income)}</span>
@@ -2248,7 +2253,7 @@ export const Reports: React.FC = () => {
                           <span className="font-bold text-zinc-800 text-sm">Conta Poupança</span>
                           <span className="text-xs text-zinc-500">{accountSummary.poupanca.count} lançamentos</span>
                         </div>
-                        <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                           <div>
                             <span className="text-zinc-400 block text-[10px] uppercase font-bold">Entradas</span>
                             <span className="font-semibold text-emerald-600">+{formatCurrency(accountSummary.poupanca.income)}</span>

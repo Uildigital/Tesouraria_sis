@@ -20,6 +20,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { CategoryManager } from '../components/CategoryManager';
 import { AuditLogs } from '../components/AuditLogs';
 import { apiService } from '../services/apiService';
+import { formatIsoDateParts } from '../domain/finance';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { toast } from 'sonner';
@@ -58,7 +59,7 @@ export const Settings: React.FC = () => {
     { id: 'org', title: 'Organização', description: 'Nome da igreja e identidade visual', icon: Building2, color: 'text-emerald-600', bg: 'bg-emerald-50' },
     { id: 'cats', title: 'Categorias', description: 'Plano de contas e hierarquia de gastos', icon: Tags, color: 'text-amber-600', bg: 'bg-amber-50' },
     { id: 'audit', title: 'Logs de Auditoria', description: 'Histórico de ações e segurança', icon: History, color: 'text-rose-600', bg: 'bg-rose-50' },
-    { id: 'integrations', title: 'Integrações', description: 'Conectar com n8n e bancos', icon: Globe, color: 'text-violet-600', bg: 'bg-violet-50' },
+    { id: 'integrations', title: 'Dados e Backup', description: 'Exportação CSV para Excel e status do banco', icon: Globe, color: 'text-violet-600', bg: 'bg-violet-50' },
   ];
 
   const handleSaveSettings = async () => {
@@ -84,7 +85,7 @@ export const Settings: React.FC = () => {
       const data = await res.json();
       if (data.status === 'ok') {
         toast.success(`Conexão com ${data.backend || 'Backend'} estabelecida!`, {
-          description: `Projeto: ${data.project}`
+          description: `Ambiente: ${data.project || 'Supabase Cloud'}`
         });
       } else {
         toast.error('Falha na conexão', {
@@ -159,7 +160,9 @@ export const Settings: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.setAttribute('href', url);
-      link.setAttribute('download', `tesouraria_export_${new Date().toISOString().split('T')[0]}.csv`);
+      const today = new Date();
+      const todayIso = formatIsoDateParts(today.getFullYear(), today.getMonth(), today.getDate());
+      link.setAttribute('download', `tesouraria_export_${todayIso}.csv`);
       link.style.visibility = 'hidden';
       document.body.appendChild(link);
       link.click();
@@ -179,6 +182,7 @@ export const Settings: React.FC = () => {
   const renderHeader = (title: string) => (
     <div className="mb-10 flex items-center gap-4">
       <button 
+        aria-label="Voltar para o menu de configurações"
         onClick={() => setActiveView('menu')}
         className="rounded-2xl bg-white p-3 text-zinc-400 shadow-sm border border-zinc-100 hover:text-zinc-900 transition-all"
       >
@@ -230,27 +234,6 @@ export const Settings: React.FC = () => {
                   <ChevronRight className="h-5 w-5 text-zinc-300 group-hover:text-zinc-900 transition-colors" />
                 </button>
               ))}
-            </div>
-
-            <div className="rounded-3xl bg-zinc-900 p-8 text-white shadow-xl relative overflow-hidden">
-              <div className="relative z-10">
-                <div className="flex items-center gap-3">
-                  <div className="rounded-lg bg-emerald-500 p-1.5">
-                    <Church className="h-4 w-4 text-white" />
-                  </div>
-                  <h4 className="text-sm font-bold">Plano Premium Ativo</h4>
-                </div>
-                <p className="mt-4 text-sm leading-relaxed text-zinc-400 max-w-md">
-                  Sua organização está utilizando todos os recursos avançados, incluindo relatórios em PDF e logs de auditoria.
-                </p>
-                <button 
-                  onClick={() => toast.info('Funcionalidade em desenvolvimento', { description: 'O gerenciamento de assinaturas estará disponível em breve.' })}
-                  className="mt-6 rounded-xl bg-white/10 px-4 py-2 text-xs font-bold uppercase tracking-widest text-white hover:bg-white/20 transition-all"
-                >
-                  Gerenciar Assinatura
-                </button>
-              </div>
-              <div className="absolute -right-10 -bottom-10 h-40 w-40 rounded-full bg-emerald-500/10 blur-3xl" />
             </div>
           </motion.div>
         ) : activeView === 'org' ? (

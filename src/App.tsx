@@ -5,6 +5,7 @@ import { AuthProvider } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { Layout } from './components/Layout';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Login } from './pages/Login';
 import { Toaster } from 'sonner';
 
@@ -25,33 +26,35 @@ const PageLoader: React.FC = () => (
 
 export default function App() {
   return (
-    <AuthProvider>
-      <SettingsProvider>
-        <Router>
-          <Toaster position="top-right" richColors closeButton />
-          <Suspense fallback={<PageLoader />}>
-            <Routes>
-              <Route path="/login" element={<Login />} />
+    <ErrorBoundary>
+      <AuthProvider>
+        <SettingsProvider>
+          <Router>
+            <Toaster position="top-right" richColors closeButton />
+            <Suspense fallback={<PageLoader />}>
+              <Routes>
+                <Route path="/login" element={<Login />} />
 
-              <Route element={<ProtectedRoute />}>
-                <Route element={<Layout />}>
-                  <Route path="/dashboard" element={<Dashboard />} />
-                  <Route path="/lancamentos" element={<Transactions />} />
-                  <Route path="/contas-a-pagar" element={<BillsPayable />} />
-                  <Route path="/ofertas-de-culto" element={<WorshipOfferings />} />
-                  <Route path="/relatorios" element={<Reports />} />
-                  <Route path="/conferencia" element={<Reconciliation />} />
-                  <Route path="/equipe" element={<Users />} />
-                  <Route path="/configuracoes" element={<Settings />} />
-                  <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                <Route element={<ProtectedRoute />}>
+                  <Route element={<Layout />}>
+                    <Route path="/dashboard" element={<Dashboard />} />
+                    <Route path="/lancamentos" element={<Transactions />} />
+                    <Route path="/contas-a-pagar" element={<BillsPayable />} />
+                    <Route path="/ofertas-de-culto" element={<WorshipOfferings />} />
+                    <Route path="/relatorios" element={<Reports />} />
+                    <Route path="/conferencia" element={<Reconciliation />} />
+                    <Route path="/equipe" element={<Users />} />
+                    <Route path="/configuracoes" element={<Settings />} />
+                    <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                  </Route>
                 </Route>
-              </Route>
 
-              <Route path="*" element={<Navigate to="/dashboard" replace />} />
-            </Routes>
-          </Suspense>
-        </Router>
-      </SettingsProvider>
-    </AuthProvider>
+                <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              </Routes>
+            </Suspense>
+          </Router>
+        </SettingsProvider>
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

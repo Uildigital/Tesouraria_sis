@@ -97,3 +97,7 @@ ON CONFLICT (id) DO UPDATE SET
   description = EXCLUDED.description,
   income = EXCLUDED.income,
   expense = EXCLUDED.expense;
+
+ALTER TABLE public.monthly_reconciliations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.historical_monthly_totals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.third_party_deductions ENABLE ROW LEVEL SECURITY;

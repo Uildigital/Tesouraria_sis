@@ -21,18 +21,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import { cn } from '../lib/utils';
 import { apiService } from '../services/apiService';
-
-interface Invitation {
-  id: string;
-  email: string;
-  role: string;
-  created_at: string;
-}
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 export const Users: React.FC = () => {
   const { profile } = useAuth();
   const [users, setUsers] = useState<Profile[]>([]);
-  const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -47,6 +40,29 @@ export const Users: React.FC = () => {
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'admin' | 'treasurer' | 'viewer'>('viewer');
 
+  useEscapeKey(showModal || showEditModal, () => {
+    setShowModal(false);
+    setShowEditModal(false);
+  });
+
+  const fetchData = async () => {
+    setLoading(true);
+    try {
+      const data = await apiService.getUsers();
+      setUsers(data);
+    } catch (error: any) {
+      toast.error('Erro ao carregar equipe');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isAdmin) {
+      fetchData();
+    }
+  }, [isAdmin]);
+
   if (!isAdmin) {
     return (
       <div className="flex h-[60vh] flex-col items-center justify-center text-center">
@@ -56,23 +72,6 @@ export const Users: React.FC = () => {
       </div>
     );
   }
-
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      const data = await apiService.getUsers();
-      setUsers(data);
-      setInvitations([]);
-    } catch (error: any) {
-      toast.error('Erro ao carregar equipe');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,7 +109,7 @@ export const Users: React.FC = () => {
         role,
         is_active: true
       });
-      toast.success('Membro convidado com sucesso!');
+      toast.success('Membro cadastrado com sucesso!');
       setShowModal(false);
       setEmail('');
       setFullName('');
@@ -123,10 +122,19 @@ export const Users: React.FC = () => {
     }
   };
 
+  const openCreateModal = () => {
+    setSelectedUser(null);
+    setFullName('');
+    setEmail('');
+    setPassword('');
+    setRole('viewer');
+    setShowModal(true);
+  };
+
   const openEditModal = (user: Profile) => {
     setSelectedUser(user);
     setFullName(user.full_name);
-    setEmail(user.email);
+    setEmail(user.email || '');
     setRole(user.role as any);
     setPassword('');
     setShowEditModal(true);
@@ -154,33 +162,6 @@ export const Users: React.FC = () => {
     }
   };
 
-  const cancelInvitation = async (id: string) => {
-    toast.info('Cancelamento de convites não disponível no momento.');
-  };
-
-  const getInvitationLink = (inv: Invitation) => {
-    const baseUrl = window.location.origin;
-    return `${baseUrl}/login?invite=${inv.id}&email=${encodeURIComponent(inv.email)}`;
-  };
-
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    toast.success('Link copiado para a área de transferência!');
-  };
-
-  const shareWhatsApp = (inv: Invitation) => {
-    const link = getInvitationLink(inv);
-    const text = encodeURIComponent(`Olá! Você foi convidado para a equipe da Igreja no ChurchFinance.\n\nClique no link abaixo para ativar sua conta:\n${link}`);
-    window.open(`https://wa.me/?text=${text}`, '_blank');
-  };
-
-  const shareEmail = (inv: Invitation) => {
-    const link = getInvitationLink(inv);
-    const subject = encodeURIComponent(`Convite: Equipe Igreja`);
-    const body = encodeURIComponent(`Olá!\n\nVocê foi convidado para participar da gestão financeira da Igreja.\n\nPara ativar seu acesso como ${inv.role === 'admin' ? 'Administrador' : inv.role === 'treasurer' ? 'Tesoureiro' : 'Conferente'}, clique no link abaixo:\n\n${link}`);
-    window.location.href = `mailto:${inv.email}?subject=${subject}&body=${body}`;
-  };
-
   const getRoleBadge = (role: string) => {
     switch (role) {
       case 'admin':
@@ -205,11 +186,11 @@ export const Users: React.FC = () => {
         </div>
         {isAdmin && (
           <button 
-            onClick={() => setShowModal(true)}
+            onClick={openCreateModal}
             className="flex items-center gap-2 rounded-2xl bg-zinc-900 px-6 py-3 text-sm font-bold text-white hover:bg-zinc-800 transition-all shadow-lg shadow-zinc-200"
           >
             <UserPlus className="h-5 w-5" />
-            Convidar Membro
+            Novo Membro
           </button>
         )}
       </div>
@@ -236,7 +217,7 @@ export const Users: React.FC = () => {
                 <tbody className="divide-y divide-zinc-100">
                   {loading ? (
                     <tr>
-                      <td colSpan={3} className="px-6 py-12 text-center">
+                      <td colSpan={4} className="px-6 py-12 text-center">
                         <Loader2 className="mx-auto h-8 w-8 animate-spin text-zinc-300" />
                       </td>
                     </tr>
@@ -273,6 +254,7 @@ export const Users: React.FC = () => {
                             <div className="flex items-center justify-end gap-2">
                               <button 
                                 onClick={() => openEditModal(u)}
+                                aria-label={`Editar usuário ${u.full_name}`}
                                 className="p-2 text-zinc-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition-all"
                                 title="Editar Usuário / Resetar Senha"
                               >
@@ -302,6 +284,7 @@ export const Users: React.FC = () => {
                               </button>
                               <button 
                                 onClick={() => removeUser(u.id)}
+                                aria-label={`Remover usuário ${u.full_name}`}
                                 className="p-2 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-all"
                                 title="Remover Permanentemente"
                               >
@@ -321,63 +304,6 @@ export const Users: React.FC = () => {
               </table>
             </div>
           </div>
-
-          {invitations.length > 0 && (
-            <div className="premium-card p-0 overflow-hidden border-amber-100">
-              <div className="p-6 border-b border-amber-100 bg-amber-50/30">
-                <h3 className="font-bold text-amber-900 flex items-center gap-2">
-                  <Clock className="h-5 w-5 text-amber-600" />
-                  Convites Pendentes
-                </h3>
-              </div>
-              <div className="divide-y divide-zinc-100">
-                {invitations.map((inv) => (
-                  <div key={inv.id} className="flex items-center justify-between p-6">
-                    <div className="flex items-center gap-4">
-                      <div className="h-10 w-10 rounded-xl bg-amber-50 flex items-center justify-center text-amber-600">
-                        <Mail size={20} />
-                      </div>
-                      <div>
-                        <p className="font-bold text-zinc-900">{inv.email}</p>
-                        <div className="mt-1 flex items-center gap-3">
-                          {getRoleBadge(inv.role)}
-                          <span className="text-[10px] font-bold uppercase tracking-widest text-amber-500">Pendente</span>
-                        </div>
-                        <div className="mt-3 flex items-center gap-2">
-                          <button 
-                            onClick={() => shareWhatsApp(inv)}
-                            className="flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100 transition-colors"
-                          >
-                            WhatsApp
-                          </button>
-                          <button 
-                            onClick={() => shareEmail(inv)}
-                            className="flex items-center gap-1.5 rounded-lg bg-zinc-50 px-2.5 py-1.5 text-[10px] font-bold text-zinc-700 hover:bg-zinc-100 transition-colors"
-                          >
-                            E-mail
-                          </button>
-                          <button 
-                            onClick={() => copyToClipboard(getInvitationLink(inv))}
-                            className="flex items-center gap-1.5 rounded-lg bg-zinc-50 px-2.5 py-1.5 text-[10px] font-bold text-zinc-700 hover:bg-zinc-100 transition-colors"
-                          >
-                            Copiar Link
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                    {isAdmin && (
-                      <button 
-                        onClick={() => cancelInvitation(inv.id)}
-                        className="p-2 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-all"
-                      >
-                        <X size={20} />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
 
         <div className="space-y-6">
@@ -389,11 +315,11 @@ export const Users: React.FC = () => {
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-white/5 border border-white/10">
                 <p className="text-xs font-bold text-emerald-400 uppercase tracking-widest mb-1">Administrador</p>
-                <p className="text-xs text-zinc-400">Acesso total, gerencia equipe, configurações e todas as finanças.</p>
+                <p className="text-xs text-zinc-400">Acesso total: gerencia equipe, categorias, configurações e todas as finanças.</p>
               </div>
               <div className="p-4 rounded-xl bg-white/5 border border-white/10">
                 <p className="text-xs font-bold text-amber-400 uppercase tracking-widest mb-1">Tesoureiro</p>
-                <p className="text-xs text-zinc-400">Pode realizar lançamentos, ver relatórios e gerenciar categorias.</p>
+                <p className="text-xs text-zinc-400">Registra lançamentos, contas a pagar, ofertas de culto, conferência mensal e relatórios.</p>
               </div>
               <div className="p-4 rounded-xl bg-white/5 border border-white/10">
                 <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest mb-1">Conferente</p>
@@ -406,16 +332,22 @@ export const Users: React.FC = () => {
 
       <AnimatePresence>
         {showModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div
+            onClick={() => setShowModal(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          >
             <motion.div 
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full max-w-md rounded-3xl bg-white p-8 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-white p-6 sm:p-8 shadow-2xl"
             >
               <div className="mb-6 flex items-center justify-between">
-                <h3 className="text-xl font-bold text-zinc-900">Convidar Membro</h3>
-                <button onClick={() => setShowModal(false)} className="text-zinc-400 hover:text-zinc-600">
+                <h3 className="text-xl font-bold text-zinc-900">Novo Membro</h3>
+                <button aria-label="Fechar modal" onClick={() => setShowModal(false)} className="text-zinc-400 hover:text-zinc-600">
                   <X size={24} />
                 </button>
               </div>
@@ -475,26 +407,32 @@ export const Users: React.FC = () => {
                   disabled={isSubmitting}
                   className="w-full flex items-center justify-center rounded-2xl bg-zinc-900 py-4 text-sm font-bold text-white hover:bg-zinc-800 transition-all shadow-lg shadow-zinc-200 disabled:opacity-50"
                 >
-                  {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Enviar Convite'}
+                  {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Criar Acesso'}
                 </button>
               </form>
             </motion.div>
           </div>
         )}
         {showEditModal && selectedUser && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div
+            onClick={() => setShowEditModal(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          >
             <motion.div 
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full max-w-md rounded-3xl bg-white p-8 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-white p-6 sm:p-8 shadow-2xl"
             >
               <div className="mb-6 flex items-center justify-between">
                 <div>
                   <h3 className="text-xl font-bold text-zinc-900">Editar Perfil</h3>
                   <p className="text-xs text-zinc-500">Atualize os dados ou resete a senha.</p>
                 </div>
-                <button onClick={() => setShowEditModal(false)} className="text-zinc-400 hover:text-zinc-600">
+                <button aria-label="Fechar modal" onClick={() => setShowEditModal(false)} className="text-zinc-400 hover:text-zinc-600">
                   <X size={24} />
                 </button>
               </div>

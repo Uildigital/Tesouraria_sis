@@ -148,9 +148,10 @@ export function buildComparativeReport({
       }
     }
 
-    if (histKey === '12' && histInc === 0 && histExp === 0) {
+    if (histKey === '12' && histInc === 0 && histExp === 0 && !isFiscalDec) {
       const directTrans = allTransactions
         .filter(t => !isOpeningBalance(t))
+        .filter(t => accountFilter !== 'all' || !isInternalTransfer(t))
         .filter(t => t.date && t.date.startsWith(`${yearStr}-12`));
       const filteredDirect = directTrans.filter(t => {
         return accountFilter === 'all' || (t.account || 'Corrente') === accountFilter;

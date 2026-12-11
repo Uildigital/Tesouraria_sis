@@ -3,6 +3,8 @@ import { X, Save, Loader2, Calendar, HelpCircle, DollarSign, CheckCircle2, Shiel
 import { apiService } from '../services/apiService';
 import { useAuth } from '../contexts/AuthContext';
 import { formatCurrency, parseAmount, cn } from '../lib/utils';
+import { sumAmounts } from '../domain/finance';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { toast } from 'sonner';
 
 interface HistoricalTotalsModalProps {
@@ -175,7 +177,8 @@ export const HistoricalTotalsModal: React.FC<HistoricalTotalsModalProps> = ({
         };
       });
 
-      const res = await apiService.saveHistoricalTotals(selectedYear, cleanedYearData, isFiscalDec);
+      // Não sobrescreve Dezembro do exercício anterior (evita corromper ano anterior no comparativo)
+      const res = await apiService.saveHistoricalTotals(selectedYear, cleanedYearData, false);
 
       setAllHistoricalTotals(res.historical_totals || allHistoricalTotals);
       toast.success(`Totais históricos do Exercício Fiscal ${selectedYear} salvos com sucesso!`, {
@@ -192,18 +195,18 @@ export const HistoricalTotalsModal: React.FC<HistoricalTotalsModalProps> = ({
     }
   };
 
+  useEscapeKey(isOpen, onClose);
+
   if (!isOpen) return null;
 
-  // Calculate annual summary
-  const totalIncome: number = Object.values(monthsData).reduce<number>(
-    (acc, m) => acc + parseAmount((m as MonthData).income),
-    0
+  // Calculate annual summary (centavos exatos)
+  const totalIncome: number = sumAmounts(
+    Object.values(monthsData).map((m) => (m as MonthData).income)
   );
-  const totalExpense: number = Object.values(monthsData).reduce<number>(
-    (acc, m) => acc + parseAmount((m as MonthData).expense),
-    0
+  const totalExpense: number = sumAmounts(
+    Object.values(monthsData).map((m) => (m as MonthData).expense)
   );
-  const totalBalance: number = totalIncome - totalExpense;
+  const totalBalance: number = sumAmounts([totalIncome, -totalExpense]);
 
   const currentYearNum = new Date().getFullYear();
   const yearOptions = [
@@ -216,8 +219,13 @@ export const HistoricalTotalsModal: React.FC<HistoricalTotalsModalProps> = ({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-xs animate-in fade-in duration-200">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-zinc-950/60 backdrop-blur-xs animate-in fade-in duration-200"
+    >
       <div 
+        role="dialog"
+        aria-modal="true"
         className="relative w-full max-w-4xl max-h-[90vh] flex flex-col rounded-3xl bg-white shadow-2xl border border-zinc-100 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -239,6 +247,7 @@ export const HistoricalTotalsModal: React.FC<HistoricalTotalsModalProps> = ({
             </div>
           </div>
           <button
+            aria-label="Fechar modal de totais históricos"
             onClick={onClose}
             className="rounded-xl p-2 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 transition-all cursor-pointer"
           >
@@ -280,8 +289,8 @@ export const HistoricalTotalsModal: React.FC<HistoricalTotalsModalProps> = ({
               <p className="mt-2 text-sm text-zinc-500">Carregando dados históricos...</p>
             </div>
           ) : (
-            <div className="overflow-hidden rounded-2xl border border-zinc-200">
-              <table className="w-full text-left text-sm">
+            <div className="overflow-x-auto rounded-2xl border border-zinc-200">
+              <table className="w-full min-w-[560px] text-left text-sm">
                 <thead className="bg-zinc-100/70 text-[10px] font-bold uppercase tracking-wider text-zinc-600 border-b border-zinc-200">
                   <tr>
                     <th className="px-4 py-3">Mês do Exercício</th>
@@ -363,7 +372,7 @@ export const HistoricalTotalsModal: React.FC<HistoricalTotalsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-zinc-100 px-6 py-4 bg-zinc-50/50">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-t border-zinc-100 px-6 py-4 bg-zinc-50/50">
           <div className="text-xs text-zinc-500">
             {!canEdit ? (
               <span className="text-zinc-500 font-medium flex items-center gap-1.5 bg-zinc-100 px-2.5 py-1 rounded-lg">

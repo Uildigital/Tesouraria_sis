@@ -21,6 +21,7 @@ import { cn } from '../lib/utils';
 import { motion } from 'framer-motion';
 import { apiService } from '../services/apiService';
 import { toast } from 'sonner';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -35,6 +36,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const [newPassword, setNewPassword] = React.useState('');
   const [confirmPassword, setConfirmPassword] = React.useState('');
   const [isSubmitting, setIsSubmitting] = React.useState(false);
+
+  useEscapeKey(showPasswordModal, () => setShowPasswordModal(false));
 
   const roleLabel =
     profile?.role === 'admin'
@@ -83,7 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { name: 'Contas a Pagar', href: `/contas-a-pagar`, icon: CalendarCheck2 },
     { name: 'Ofertas de Culto', href: `/ofertas-de-culto`, icon: Mail },
     { name: 'Relatórios', href: `/relatorios`, icon: FileText },
-    ...(profile?.role === 'admin' || profile?.role === 'viewer' ? [
+    ...(profile?.role === 'admin' || profile?.role === 'treasurer' || profile?.role === 'viewer' ? [
       { name: 'Conferência', href: `/conferencia`, icon: ShieldCheck },
     ] : []),
     ...(profile?.role === 'admin' ? [
@@ -103,7 +106,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       )}
 
       <aside className={cn(
-        "fixed left-0 top-0 z-50 h-screen w-64 border-r border-zinc-200 bg-white transition-transform lg:translate-x-0",
+        "fixed left-0 top-0 z-50 h-screen w-64 border-r border-zinc-200 bg-white transition-transform lg:translate-x-0 print:hidden",
         isOpen ? "translate-x-0" : "-translate-x-full"
       )}>
         <div className="flex h-full flex-col px-3 py-4">
@@ -121,7 +124,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                 <p className="text-xs text-zinc-500">Gestão Interna</p>
               </div>
             </div>
-            <button onClick={onClose} className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 lg:hidden">
+            <button aria-label="Fechar menu" onClick={onClose} className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 lg:hidden">
               <X size={20} />
             </button>
           </div>
@@ -179,15 +182,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
 
       {/* Change Password Modal */}
       {showPasswordModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+        <div
+          onClick={() => setShowPasswordModal(false)}
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        >
           <motion.div 
             initial={{ scale: 0.95, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
-            className="w-full max-w-sm rounded-3xl bg-white p-8 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-3xl bg-white p-6 sm:p-8 shadow-2xl"
           >
             <div className="mb-6 flex items-center justify-between">
               <h3 className="text-xl font-bold text-zinc-900">Alterar Minha Senha</h3>
               <button 
+                aria-label="Fechar modal de senha"
                 onClick={() => setShowPasswordModal(false)}
                 className="text-zinc-400 hover:text-zinc-600"
               >

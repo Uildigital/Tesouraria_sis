@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import {
   CalendarCheck2,
   ChevronLeft,
@@ -96,6 +98,7 @@ type PayMode = 'create_tx' | 'link_tx' | 'checklist_only';
 
 export const BillsPayable: React.FC = () => {
   const { profile } = useAuth();
+  const navigate = useNavigate();
   const canEdit = profile?.role === 'admin' || profile?.role === 'treasurer';
 
   const now = useMemo(() => new Date(), []);
@@ -162,6 +165,17 @@ export const BillsPayable: React.FC = () => {
   const [importSelectedIds, setImportSelectedIds] = useState<string[]>([]);
   const [importDueDay, setImportDueDay] = useState('10');
   const [importDueDays, setImportDueDays] = useState<Record<string, string>>({});
+
+  useEscapeKey(
+    Boolean(payModalBill) || showRecurringModal || showAdHocModal || showBulkScheduleModal || showImportModal,
+    () => {
+      setPayModalBill(null);
+      setShowRecurringModal(false);
+      setShowAdHocModal(false);
+      setShowBulkScheduleModal(false);
+      setShowImportModal(false);
+    }
+  );
 
   const fetchData = async (targetYm = yearMonth) => {
     setLoading(true);
@@ -992,18 +1006,20 @@ export const BillsPayable: React.FC = () => {
         </div>
 
         {activeTab === 'monthly' && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
+              aria-label="Mês anterior"
               onClick={() => changeMonth(-1)}
               className="rounded-lg border border-zinc-200 p-2 text-zinc-600 hover:bg-zinc-50"
               title="Mês anterior"
             >
               <ChevronLeft size={16} />
             </button>
-            <div className="min-w-[165px] text-center text-sm font-semibold text-zinc-900">
+            <div className="min-w-[145px] text-center text-sm font-semibold text-zinc-900">
               {MONTH_NAMES_PT[selectedMonth]} de {selectedYear}
             </div>
             <button
+              aria-label="Próximo mês"
               onClick={() => changeMonth(1)}
               className="rounded-lg border border-zinc-200 p-2 text-zinc-600 hover:bg-zinc-50"
               title="Próximo mês"
@@ -1307,9 +1323,14 @@ export const BillsPayable: React.FC = () => {
                               </span>
                             )}
                             {row.status === 'paid' && row.transaction_id && (
-                              <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/lancamentos?highlight=${encodeURIComponent(row.transaction_id!)}`)}
+                                title="Abrir lançamento vinculado no caixa"
+                                className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:underline cursor-pointer"
+                              >
                                 <Link2 size={12} /> Vinculada ao Caixa
-                              </span>
+                              </button>
                             )}
                           </div>
 
@@ -1783,8 +1804,16 @@ export const BillsPayable: React.FC = () => {
 
       {/* MODAL 2: CRIAR / EDITAR CONTA FIXA MENSAL */}
       {showRecurringModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+        <div
+          onClick={() => setShowRecurringModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"
+          >
             <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
               <h3 className="text-lg font-bold text-zinc-900">
                 {editingRecurring ? 'Editar Conta Fixa' : 'Nova Conta Fixa Mensal'}
@@ -1913,8 +1942,19 @@ export const BillsPayable: React.FC = () => {
 
       {/* MODAL 3: NOVA / EDITAR CONTA AVULSA (SÓ ESTE MÊS) */}
       {showAdHocModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+        <div
+          onClick={() => {
+            setShowAdHocModal(false);
+            setEditingAdHocId(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"
+          >
             <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
               <div>
                 <h3 className="text-lg font-bold text-zinc-900">
@@ -1994,15 +2034,32 @@ export const BillsPayable: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-700">Observação</label>
-                <input
-                  type="text"
-                  placeholder="Opcional"
-                  value={adHocForm.notes}
-                  onChange={(e) => setAdHocForm({ ...adHocForm, notes: e.target.value })}
-                  className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-700">
+                    Conta Bancária
+                  </label>
+                  <select
+                    value={adHocForm.account}
+                    onChange={(e) =>
+                      setAdHocForm({ ...adHocForm, account: e.target.value as 'Corrente' | 'Poupança' })
+                    }
+                    className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  >
+                    <option value="Corrente">Conta Corrente</option>
+                    <option value="Poupança">Conta Poupança</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-700">Observação</label>
+                  <input
+                    type="text"
+                    placeholder="Opcional"
+                    value={adHocForm.notes}
+                    onChange={(e) => setAdHocForm({ ...adHocForm, notes: e.target.value })}
+                    className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-2 border-t border-zinc-100 pt-4">
@@ -2077,7 +2134,7 @@ export const BillsPayable: React.FC = () => {
                             prev.map((item, i) => (i === idx ? { ...item, due_day: val } : item))
                           );
                         }}
-                        className="w-20 rounded-lg border border-zinc-200 px-2 py-1.5 text-center text-sm font-semibold text-zinc-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                        className="w-full max-w-[76px] rounded-lg border border-zinc-200 px-1.5 py-1.5 text-center text-sm font-semibold text-zinc-900 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                       />
                     </div>
                     <div className="col-span-3">

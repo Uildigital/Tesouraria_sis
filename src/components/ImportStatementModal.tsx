@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import {
   X,
   Upload,
@@ -67,6 +68,16 @@ export const ImportStatementModal: React.FC<ImportStatementModalProps> = ({
   const [filter, setFilter] = useState<'all' | 'selected' | 'missing_cat' | 'duplicates'>('all');
   const [isDragging, setIsDragging] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+
+  useEffect(() => {
+    if (isOpen && !parsedMeta) {
+      setAccount(defaultAccount);
+    }
+  }, [defaultAccount, isOpen, parsedMeta]);
+
+  useEscapeKey(isOpen, () => {
+    if (!isImporting) handleResetAndClose();
+  });
 
   const categoryMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
@@ -492,7 +503,7 @@ export const ImportStatementModal: React.FC<ImportStatementModalProps> = ({
 
             {/* Tabela de revisão */}
             <div className="flex-1 overflow-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full min-w-[740px] text-left border-collapse">
                 <thead className="sticky top-0 z-10 bg-zinc-100 text-[11px] font-bold uppercase tracking-wider text-zinc-500 border-b border-zinc-200">
                   <tr>
                     <th className="w-10 px-3 py-2.5 text-center">OK</th>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { 
   Plus, 
   Search, 
@@ -8,6 +9,7 @@ import {
   Clock,
   FileText,
   Download,
+  Printer,
   Trash2,
   AlertCircle,
   Loader2,
@@ -25,10 +27,23 @@ import * as z from 'zod';
 import { apiService } from '../services/apiService';
 import { useAuth } from '../contexts/AuthContext';
 import { formatCurrency, formatDate, cn, parseAmount } from '../lib/utils';
+import {
+  formatIsoDateParts,
+  isInternalTransfer,
+  isOpeningBalance,
+  sumAmounts,
+  sumSignedTransactions,
+} from '../domain/finance';
 import { Transaction, Category, TransactionStatus } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import { ImportStatementModal } from '../components/ImportStatementModal';
+import { useEscapeKey } from '../hooks/useEscapeKey';
+
+function getLocalTodayIso(): string {
+  const d = new Date();
+  return formatIsoDateParts(d.getFullYear(), d.getMonth(), d.getDate());
+}
 
 const transactionSchema = z.object({
   description: z.string().min(3, 'Descrição muito curta'),
@@ -56,11 +71,11 @@ const parseAttachments = (url?: string): string[] => {
 
 export const Transactions: React.FC = () => {
   const { profile, canEdit } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSuggesting, setIsSuggesting] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
@@ -69,7 +84,10 @@ export const Transactions: React.FC = () => {
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [accountFilter, setAccountFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'income' | 'expense'>('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [attachmentFilter, setAttachmentFilter] = useState<'all' | 'with' | 'without'>('all');
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
@@ -83,8 +101,18 @@ export const Transactions: React.FC = () => {
     defaultValues: {
       type: 'income',
       account: 'Corrente',
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalTodayIso(),
       time: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+    }
+  });
+
+  useEscapeKey(showModal || Boolean(attachmentPreview), () => {
+    if (attachmentPreview) {
+      setAttachmentPreview(null);
+    } else if (showModal) {
+      setShowModal(false);
+      setEditingTransaction(null);
+      reset();
     }
   });
 
@@ -109,15 +137,6 @@ export const Transactions: React.FC = () => {
   const selectedType = watch('type');
   const description = watch('description');
 
-  const handleSuggestCategory = async () => {
-    // AI Suggestion removed
-  };
-
-  // Reset subcategory when type changes
-  useEffect(() => {
-    setValue('category_id', '');
-  }, [selectedType, setValue]);
-
   const groupedCategories = categories
     .filter(c => !c.parent_id && c.type === selectedType)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
@@ -128,9 +147,63 @@ export const Transactions: React.FC = () => {
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))
     }));
 
+  const availableYears = useMemo(() => {
+    const curr = new Date().getFullYear();
+    const ys = new Set<number>([curr - 1, curr, curr + 1]);
+    for (const t of transactions) {
+      const y = Number((t.date || '').slice(0, 4));
+      if (y >= 2020 && y <= 2100) ys.add(y);
+    }
+    return Array.from(ys).sort((a, b) => a - b);
+  }, [transactions]);
+
+  const openNewTransactionModal = () => {
+    setEditingTransaction(null);
+    reset({
+      type: 'income',
+      account: activeAccountTab,
+      date: getLocalTodayIso(),
+      time: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+      description: '',
+      amount: undefined as any,
+      category_id: '',
+      observation: '',
+      attachment_url: '',
+    });
+    setFile(null);
+    setShowModal(true);
+  };
+
   useEffect(() => {
     fetchData();
   }, []);
+
+  // Suporte a atalhos de URL (?novo=1 vindo do Dashboard e ?highlight=<id> vindo de Contas a Pagar / Ofertas)
+  useEffect(() => {
+    if (searchParams.get('novo') === '1' && canEdit) {
+      openNewTransactionModal();
+      searchParams.delete('novo');
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [searchParams, canEdit]);
+
+  useEffect(() => {
+    const hlId = searchParams.get('highlight');
+    if (hlId && transactions.length > 0) {
+      const target = transactions.find(t => t.id === hlId);
+      if (target) {
+        const [y, m] = (target.date || '').split('-').map(Number);
+        if (y && m) {
+          setSelectedYear(y);
+          setSelectedMonth(m - 1);
+        }
+        setActiveAccountTab((target.account as 'Corrente' | 'Poupança') || 'Corrente');
+        setHighlightedId(hlId);
+        searchParams.delete('highlight');
+        setSearchParams(searchParams, { replace: true });
+      }
+    }
+  }, [searchParams, transactions]);
 
   const fetchData = async () => {
     setLoading(true);
@@ -252,12 +325,27 @@ export const Transactions: React.FC = () => {
       const matchesSearch = t.description.toLowerCase().includes(searchTerm.toLowerCase());
       const matchesStatus = statusFilter === 'all' || t.status === statusFilter;
       const matchesAccount = (t.account || 'Corrente') === activeAccountTab;
+      const matchesType = typeFilter === 'all' || t.type === typeFilter;
+      const matchesCategory = categoryFilter === 'all' || t.category_id === categoryFilter;
+      const hasAttachment = parseAttachments(t.attachment_url).length > 0;
+      const matchesAttachment =
+        attachmentFilter === 'all' ||
+        (attachmentFilter === 'with' ? hasAttachment : !hasAttachment);
       
       const [tYear, tMonth] = t.date.split('-').map(Number);
       const matchesMonth = tMonth - 1 === selectedMonth;
       const matchesYear = tYear === selectedYear;
       
-      return matchesSearch && matchesStatus && matchesAccount && matchesMonth && matchesYear;
+      return (
+        matchesSearch &&
+        matchesStatus &&
+        matchesAccount &&
+        matchesType &&
+        matchesCategory &&
+        matchesAttachment &&
+        matchesMonth &&
+        matchesYear
+      );
     })
     .sort((a, b) => {
       const dateA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
@@ -301,10 +389,7 @@ export const Transactions: React.FC = () => {
                 Importar Extrato
               </button>
               <button 
-                onClick={() => {
-                  setValue('account', activeAccountTab);
-                  setShowModal(true);
-                }}
+                onClick={openNewTransactionModal}
                 className="flex items-center justify-center rounded-2xl bg-zinc-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-zinc-800 transition-all shadow-lg shadow-zinc-200"
               >
                 <Plus className="mr-2 h-5 w-5" />
@@ -316,54 +401,66 @@ export const Transactions: React.FC = () => {
       </div>
 
       <div className="grid gap-4 grid-cols-2 lg:grid-cols-3">
-        <div className="premium-card p-4 sm:p-6 flex items-center gap-3 sm:gap-4">
-          <div className="rounded-xl sm:rounded-2xl bg-emerald-50 p-2 sm:p-3 text-emerald-600">
-            <ArrowUpRight className="h-5 w-5 sm:h-6 sm:h-6" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">Entradas ({activeAccountTab})</p>
-            <p className="text-base sm:text-xl font-bold text-zinc-900 truncate">
-              {formatCurrency(transactions.filter(t => {
-                const [y, m] = t.date.split('-').map(Number);
-                return t.type === 'income' && (t.account || 'Corrente') === activeAccountTab && m - 1 === selectedMonth && y === selectedYear;
-              }).reduce((acc, t) => acc + parseAmount(t.amount), 0))}
-            </p>
-          </div>
-        </div>
-        <div className="premium-card p-4 sm:p-6 flex items-center gap-3 sm:gap-4">
-          <div className="rounded-xl sm:rounded-2xl bg-rose-50 p-2 sm:p-3 text-rose-600">
-            <ArrowDownRight className="h-5 w-5 sm:h-6 sm:h-6" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">Saídas ({activeAccountTab})</p>
-            <p className="text-base sm:text-xl font-bold text-zinc-900 truncate">
-              {formatCurrency(transactions.filter(t => {
-                const [y, m] = t.date.split('-').map(Number);
-                return t.type === 'expense' && (t.account || 'Corrente') === activeAccountTab && m - 1 === selectedMonth && y === selectedYear;
-              }).reduce((acc, t) => acc + parseAmount(t.amount), 0))}
-            </p>
-          </div>
-        </div>
-        <div className="premium-card p-4 sm:p-6 flex items-center gap-3 sm:gap-4 col-span-2 lg:col-span-1">
-          <div className="rounded-xl sm:rounded-2xl bg-indigo-50 p-2 sm:p-3 text-indigo-600">
-            <Calendar className="h-5 w-5 sm:h-6 sm:h-6" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">Saldo ({activeAccountTab})</p>
-            <p className={cn(
-              "text-base sm:text-xl font-bold",
-              transactions.filter(t => {
-                const [y, m] = t.date.split('-').map(Number);
-                return (t.account || 'Corrente') === activeAccountTab && m - 1 === selectedMonth && y === selectedYear;
-              }).reduce((acc, t) => acc + (t.type === 'income' ? parseAmount(t.amount) : -parseAmount(t.amount)), 0) >= 0 ? "text-emerald-600" : "text-rose-600"
-            )}>
-              {formatCurrency(transactions.filter(t => {
-                const [y, m] = t.date.split('-').map(Number);
-                return (t.account || 'Corrente') === activeAccountTab && m - 1 === selectedMonth && y === selectedYear;
-              }).reduce((acc, t) => acc + (t.type === 'income' ? parseAmount(t.amount) : -parseAmount(t.amount)), 0))}
-            </p>
-          </div>
-        </div>
+        {(() => {
+          const monthAccountOps = transactions.filter(t => {
+            const [y, m] = (t.date || '').split('-').map(Number);
+            return (
+              (t.account || 'Corrente') === activeAccountTab &&
+              m - 1 === selectedMonth &&
+              y === selectedYear &&
+              !isInternalTransfer(t) &&
+              !isOpeningBalance(t)
+            );
+          });
+          const monthIncomeTotal = sumAmounts(
+            monthAccountOps.filter(t => t.type === 'income').map(t => t.amount)
+          );
+          const monthExpenseTotal = sumAmounts(
+            monthAccountOps.filter(t => t.type === 'expense').map(t => t.amount)
+          );
+          const monthNetTotal = sumSignedTransactions(monthAccountOps);
+
+          return (
+            <>
+              <div className="premium-card p-4 sm:p-6 flex items-center gap-3 sm:gap-4">
+                <div className="rounded-xl sm:rounded-2xl bg-emerald-50 p-2 sm:p-3 text-emerald-600">
+                  <ArrowUpRight className="h-5 w-5 sm:h-6 sm:w-6" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Entradas ({activeAccountTab})</p>
+                  <p className="text-base sm:text-xl font-bold text-zinc-900 truncate" title={formatCurrency(monthIncomeTotal)}>
+                    {formatCurrency(monthIncomeTotal)}
+                  </p>
+                </div>
+              </div>
+              <div className="premium-card p-4 sm:p-6 flex items-center gap-3 sm:gap-4">
+                <div className="rounded-xl sm:rounded-2xl bg-rose-50 p-2 sm:p-3 text-rose-600">
+                  <ArrowDownRight className="h-5 w-5 sm:h-6 sm:w-6" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Saídas ({activeAccountTab})</p>
+                  <p className="text-base sm:text-xl font-bold text-zinc-900 truncate" title={formatCurrency(monthExpenseTotal)}>
+                    {formatCurrency(monthExpenseTotal)}
+                  </p>
+                </div>
+              </div>
+              <div className="premium-card p-4 sm:p-6 flex items-center gap-3 sm:gap-4 col-span-2 lg:col-span-1">
+                <div className="rounded-xl sm:rounded-2xl bg-indigo-50 p-2 sm:p-3 text-indigo-600">
+                  <Calendar className="h-5 w-5 sm:h-6 sm:w-6" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Resultado ({activeAccountTab})</p>
+                  <p className={cn(
+                    "text-base sm:text-xl font-bold truncate",
+                    monthNetTotal >= 0 ? "text-emerald-600" : "text-rose-600"
+                  )} title={formatCurrency(monthNetTotal)}>
+                    {formatCurrency(monthNetTotal)}
+                  </p>
+                </div>
+              </div>
+            </>
+          );
+        })()}
       </div>
 
       <div className="flex border-b border-zinc-200">
@@ -420,7 +517,7 @@ export const Transactions: React.FC = () => {
                 onChange={(e) => setSelectedYear(parseInt(e.target.value))}
                 className="bg-transparent text-sm font-medium text-zinc-600 focus:outline-none cursor-pointer border-l border-zinc-100 pl-2"
               >
-                {[2024, 2025, 2026, 2027].map(y => (
+                {availableYears.map(y => (
                   <option key={y} value={y}>{y}</option>
                 ))}
               </select>
@@ -436,6 +533,7 @@ export const Transactions: React.FC = () => {
             </select>
             <button 
               onClick={() => setSortDirection(prev => prev === 'desc' ? 'asc' : 'desc')}
+              aria-label={sortDirection === 'desc' ? "Ordenar mais antigos primeiro" : "Ordenar mais recentes primeiro"}
               className="flex items-center justify-center rounded-xl border border-zinc-200 px-4 py-2.5 text-sm font-medium bg-white text-zinc-600 hover:bg-zinc-50 transition-all"
               title={sortDirection === 'desc' ? "Mais recentes primeiro" : "Mais antigos primeiro"}
             >
@@ -443,9 +541,13 @@ export const Transactions: React.FC = () => {
             </button>
             <button 
               onClick={() => setShowFilters(!showFilters)}
+              aria-label="Alternar filtros avançados"
+              title="Filtros avançados"
               className={cn(
                 "flex items-center justify-center rounded-xl border border-zinc-200 px-4 py-2.5 text-sm font-medium transition-all",
-                showFilters ? "bg-zinc-900 text-white" : "bg-white text-zinc-600 hover:bg-zinc-50"
+                showFilters || typeFilter !== 'all' || categoryFilter !== 'all' || attachmentFilter !== 'all'
+                  ? "bg-zinc-900 text-white"
+                  : "bg-white text-zinc-600 hover:bg-zinc-50"
               )}
             >
               <Filter className="h-4 w-4" />
@@ -462,8 +564,63 @@ export const Transactions: React.FC = () => {
               className="overflow-hidden"
             >
               <div className="pt-6 border-t border-zinc-100 grid gap-4 sm:grid-cols-3">
-                {/* Add more filters here if needed */}
-                <p className="text-xs text-zinc-400 italic">Filtros avançados em desenvolvimento...</p>
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-zinc-600">Tipo de Movimentação</label>
+                  <select
+                    value={typeFilter}
+                    onChange={(e) => setTypeFilter(e.target.value as 'all' | 'income' | 'expense')}
+                    className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-700 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                  >
+                    <option value="all">Todas (Entradas e Saídas)</option>
+                    <option value="income">Somente Entradas</option>
+                    <option value="expense">Somente Saídas</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-zinc-600">Categoria</label>
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-700 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                  >
+                    <option value="all">Todas as Categorias</option>
+                    {categories
+                      .slice()
+                      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.type === 'income' ? 'Entrada' : 'Saída'})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-zinc-600">Comprovante / Anexo</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={attachmentFilter}
+                      onChange={(e) => setAttachmentFilter(e.target.value as 'all' | 'with' | 'without')}
+                      className="flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-700 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                    >
+                      <option value="all">Todos</option>
+                      <option value="with">Com comprovante</option>
+                      <option value="without">Sem comprovante</option>
+                    </select>
+                    {(typeFilter !== 'all' || categoryFilter !== 'all' || attachmentFilter !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTypeFilter('all');
+                          setCategoryFilter('all');
+                          setAttachmentFilter('all');
+                        }}
+                        className="rounded-xl border border-zinc-200 px-3 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
             </motion.div>
           )}
@@ -487,12 +644,18 @@ export const Transactions: React.FC = () => {
           <tbody className="divide-y divide-zinc-100">
             {loading ? (
               <tr>
-                <td colSpan={6} className="px-6 py-12 text-center">
+                <td colSpan={7} className="px-6 py-12 text-center">
                   <Loader2 className="mx-auto h-8 w-8 animate-spin text-emerald-600" />
                 </td>
               </tr>
             ) : filteredTransactions.map((t) => (
-              <tr key={t.id} className="hover:bg-zinc-50/50 transition-colors">
+              <tr
+                key={t.id}
+                className={cn(
+                  "hover:bg-zinc-50/50 transition-colors",
+                  highlightedId === t.id && "bg-emerald-50/90 ring-1 ring-inset ring-emerald-300"
+                )}
+              >
                 <td className="px-6 py-4">
                   <div className="flex flex-col">
                     <span className="text-zinc-600 font-medium">{formatDate(t.date)}</span>
@@ -609,7 +772,7 @@ export const Transactions: React.FC = () => {
             ))}
             {filteredTransactions.length === 0 && !loading && (
               <tr>
-                <td colSpan={6} className="px-6 py-24 text-center">
+                <td colSpan={7} className="px-6 py-24 text-center">
                   <div className="flex flex-col items-center justify-center">
                     <div className="mb-4 rounded-full bg-zinc-50 p-4">
                       <FileText className="h-10 w-10 text-zinc-300" />
@@ -618,10 +781,7 @@ export const Transactions: React.FC = () => {
                     <p className="mt-1 text-sm text-zinc-500">Comece registrando a primeira movimentação da igreja.</p>
                     {canEdit && (
                       <button 
-                        onClick={() => {
-                          setValue('account', activeAccountTab);
-                          setShowModal(true);
-                        }}
+                        onClick={openNewTransactionModal}
                         className="mt-6 flex items-center justify-center rounded-xl bg-zinc-900 px-6 py-2.5 text-sm font-bold text-white hover:bg-zinc-800 transition-all"
                       >
                         <Plus className="mr-2 h-4 w-4" />
@@ -638,13 +798,26 @@ export const Transactions: React.FC = () => {
       </div>
 
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl rounded-2xl bg-white p-8 shadow-2xl overflow-y-auto max-h-[90vh]">
+        <div
+          onClick={() => {
+            setShowModal(false);
+            setEditingTransaction(null);
+            reset();
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-2xl rounded-2xl bg-white p-6 sm:p-8 shadow-2xl overflow-y-auto max-h-[90vh]"
+          >
             <div className="mb-6 flex items-center justify-between">
               <h3 className="text-xl font-bold text-zinc-900">
                 {editingTransaction ? 'Editar Lançamento' : 'Novo Lançamento'}
               </h3>
               <button 
+                aria-label="Fechar modal"
                 onClick={() => {
                   setShowModal(false);
                   setEditingTransaction(null);
@@ -710,7 +883,9 @@ export const Transactions: React.FC = () => {
               <div>
                 <label className="mb-2 block text-sm font-medium text-zinc-700">Tipo</label>
                 <select 
-                  {...register('type')}
+                  {...register('type', {
+                    onChange: () => setValue('category_id', '')
+                  })}
                   className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-emerald-500/10"
                 >
                   <option value="income">Entrada</option>
@@ -885,24 +1060,33 @@ export const Transactions: React.FC = () => {
             >
               <div className="absolute top-4 right-4 z-10 flex gap-2">
                 <button 
+                  aria-label="Baixar comprovante"
+                  onClick={() => {
+                    const url = attachmentPreview.urls[attachmentPreview.index];
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = `comprovante-${attachmentPreview.index + 1}`;
+                    link.click();
+                  }}
+                  className="rounded-full bg-white/90 p-2 text-zinc-900 shadow-lg hover:bg-white transition-all"
+                  title="Baixar comprovante"
+                >
+                  <Download className="h-5 w-5" />
+                </button>
+                <button 
+                  aria-label="Imprimir comprovante"
                   onClick={() => {
                     const url = attachmentPreview.urls[attachmentPreview.index];
                     const printWindow = window.open(url, '_blank');
                     printWindow?.print();
                   }}
                   className="rounded-full bg-white/90 p-2 text-zinc-900 shadow-lg hover:bg-white transition-all"
-                  title="Imprimir"
+                  title="Abrir / Imprimir"
                 >
-                  <Download className="h-5 w-5" onClick={(e) => {
-                    e.stopPropagation();
-                    const url = attachmentPreview.urls[attachmentPreview.index];
-                    const link = document.createElement('a');
-                    link.href = url;
-                    link.download = `comprovante-${attachmentPreview.index + 1}`;
-                    link.click();
-                  }} />
+                  <Printer className="h-5 w-5" />
                 </button>
                 <button 
+                  aria-label="Fechar visualizador"
                   onClick={() => setAttachmentPreview(null)}
                   className="rounded-full bg-white/90 p-2 text-zinc-900 shadow-lg hover:bg-white transition-all"
                 >
@@ -931,14 +1115,16 @@ export const Transactions: React.FC = () => {
                   {attachmentPreview.urls.length > 1 && (
                     <>
                       <button
+                        aria-label="Comprovante anterior"
                         onClick={() => setAttachmentPreview(prev => prev ? ({ ...prev, index: (prev.index - 1 + prev.urls.length) % prev.urls.length }) : null)}
-                        className="absolute left-4 top-1/2 -translate-y-1/2 rounded-full bg-white/80 p-3 text-zinc-900 shadow-xl opacity-0 group-hover:opacity-100 transition-all hover:bg-white"
+                        className="absolute left-4 top-1/2 -translate-y-1/2 rounded-full bg-white/90 p-3 text-zinc-900 shadow-xl opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all hover:bg-white"
                       >
                         <ArrowUpRight className="h-6 w-6 -rotate-135" />
                       </button>
                       <button
+                        aria-label="Próximo comprovante"
                         onClick={() => setAttachmentPreview(prev => prev ? ({ ...prev, index: (prev.index + 1) % prev.urls.length }) : null)}
-                        className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full bg-white/80 p-3 text-zinc-900 shadow-xl opacity-0 group-hover:opacity-100 transition-all hover:bg-white"
+                        className="absolute right-4 top-1/2 -translate-y-1/2 rounded-full bg-white/90 p-3 text-zinc-900 shadow-xl opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-all hover:bg-white"
                       >
                         <ArrowUpRight className="h-6 w-6 rotate-45" />
                       </button>

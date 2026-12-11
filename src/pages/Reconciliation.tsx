@@ -118,13 +118,15 @@ export const Reconciliation: React.FC = () => {
   const handleApproveMonth = async () => {
     if (!canEdit) return;
     
-    if (!statementData.correnteValue || !statementData.poupancaValue) {
-      toast.warning('Por favor, informe os saldos dos extratos para continuar.');
+    if (!statementData.correnteValue.trim() && !statementData.poupancaValue.trim()) {
+      toast.warning('Por favor, informe ao menos um saldo de extrato para continuar.');
       return;
     }
-    const diffCorrente = Math.abs(systemStats.correnteTotal - parseFloat(statementData.correnteValue));
-    const diffPoupanca = Math.abs(systemStats.poupancaTotal - parseFloat(statementData.poupancaValue));
-    if (diffCorrente > 0.01 || diffPoupanca > 0.01) {
+    const valCorrente = parseAmount(statementData.correnteValue || '0');
+    const valPoupanca = parseAmount(statementData.poupancaValue || '0');
+    const diffCorrenteVal = Math.abs(systemStats.correnteTotal - valCorrente);
+    const diffPoupancaVal = Math.abs(systemStats.poupancaTotal - valPoupanca);
+    if (diffCorrenteVal > 0.01 || diffPoupancaVal > 0.01) {
       if (!window.confirm('Os valores informados não batem com o saldo do sistema. Deseja aprovar mesmo assim com divergência?')) return;
     }
     setIsSubmitting(true);
@@ -146,8 +148,9 @@ export const Reconciliation: React.FC = () => {
     if (!canEdit) return;
     try {
       await apiService.saveReconciliation(selectedYear, selectedMonth, newData);
-    } catch (e) {
+    } catch (e: any) {
       console.error("Erro ao salvar automaticamente", e);
+      toast.error('Falha ao salvar conferência automaticamente: ' + (e?.message || 'verifique sua conexão'));
     }
   };
 
@@ -162,9 +165,19 @@ export const Reconciliation: React.FC = () => {
     }
   };
 
-  const diffCorrente = parseFloat(statementData.correnteValue || '0') - systemStats.correnteTotal;
-  const diffPoupanca = parseFloat(statementData.poupancaValue || '0') - systemStats.poupancaTotal;
+  const diffCorrente = parseAmount(statementData.correnteValue || '0') - systemStats.correnteTotal;
+  const diffPoupanca = parseAmount(statementData.poupancaValue || '0') - systemStats.poupancaTotal;
   const monthNames = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+  const currYear = new Date().getFullYear();
+  const availableYears = Array.from(
+    new Set([
+      currYear - 2,
+      currYear - 1,
+      currYear,
+      currYear + 1,
+      ...allTransactions.map((t) => Number((t.date || '').slice(0, 4))).filter((y) => y >= 2020 && y <= 2100),
+    ])
+  ).sort((a, b) => a - b);
 
   return (
     <div className="space-y-10 pb-12">
@@ -190,11 +203,12 @@ export const Reconciliation: React.FC = () => {
             ))}
           </select>
           <select
+            aria-label="Selecionar ano da conferência"
             value={selectedYear}
             onChange={(e) => setSelectedYear(parseInt(e.target.value))}
             className="bg-transparent text-sm font-medium text-zinc-600 focus:outline-none cursor-pointer border-l border-zinc-100 pl-2"
           >
-            {[2024, 2025, 2026, 2027].map(y => (
+            {availableYears.map(y => (
               <option key={y} value={y}>{y}</option>
             ))}
           </select>

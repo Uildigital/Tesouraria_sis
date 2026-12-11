@@ -58,3 +58,5 @@ WHERE s.key = 'worship_offerings_fallback'
   AND NULLIF(item->>'id', '') IS NOT NULL
   AND (item->>'service_date') ~ '^\d{4}-\d{2}-\d{2}$'
 ON CONFLICT (id) DO NOTHING;
+
+ALTER TABLE public.worship_offerings ENABLE ROW LEVEL SECURITY;

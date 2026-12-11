@@ -84,4 +84,51 @@ describe('domain/reportsCalculator', () => {
     expect(result.consolidatedY2Expense).toBe(8000);
     expect(result.consolidatedY2Balance).toBe(15000);
   });
+
+  it('não mistura dezembro do exercício seguinte no modo fiscal e ignora transferências internas em dezembro', () => {
+    const transactions: Transaction[] = [
+      // Dezembro/2026 pertence ao exercício fiscal 2027, NÃO deve entrar no exercício fiscal 2026
+      makeTx({ id: 'dec-2026-in', date: '2026-12-10', description: 'Oferta Dez 2026', amount: 9999, type: 'income' }),
+      // Transferência interna em Dez/2025 deve ser ignorada quando accountFilter === 'all'
+      makeTx({ id: 'dec-2025-tr-out', date: '2025-12-05', description: 'Baixa Automática Poupança', amount: 3000, type: 'expense', account: 'Poupança' }),
+      {
+        ...makeTx({ id: 'dec-2025-tr-in', date: '2025-12-05', description: 'Crédito transferência', amount: 3000, type: 'income', account: 'Corrente' }),
+        category: { id: 'cat-tr', name: 'Transferência entre Contas', type: 'income', organization_id: 'org-1' },
+      },
+      // Janeiro/2026 real
+      makeTx({ id: 'jan-2026-in', date: '2026-01-12', description: 'Dízimos Jan 2026', amount: 5000, type: 'income' }),
+    ];
+
+    const resultFiscal = buildComparativeReport({
+      selectedYear: '2026',
+      compareYear: '2025',
+      allTransactions: transactions,
+      historicalTotals: {},
+      deductions: {},
+      accountFilter: 'all',
+      isFiscalDec: true,
+    });
+
+    // Em 2026 (modo fiscal Dez-Nov), Dez deve ser 0 (pois Dez/2025 só teve transferência interna e Dez/2026 é do ano fiscal 2027)
+    expect(resultFiscal.rows[0].shortName).toBe('Dez');
+    expect(resultFiscal.rows[0].y1Income).toBe(0);
+    expect(resultFiscal.rows[0].y1Expense).toBe(0);
+    expect(resultFiscal.totalY1Income).toBe(5000);
+    expect(resultFiscal.totalY1Expense).toBe(0);
+
+    // Em modo calendário (Jan-Dez), Dez/2026 deve entrar em 2026
+    const resultCalendar = buildComparativeReport({
+      selectedYear: '2026',
+      compareYear: '2025',
+      allTransactions: transactions,
+      historicalTotals: {},
+      deductions: {},
+      accountFilter: 'all',
+      isFiscalDec: false,
+    });
+
+    expect(resultCalendar.rows[11].shortName).toBe('Dez');
+    expect(resultCalendar.rows[11].y1Income).toBe(9999);
+    expect(resultCalendar.totalY1Income).toBe(14999);
+  });
 });

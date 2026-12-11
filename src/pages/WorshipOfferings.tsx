@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import {
   Mail,
   Plus,
@@ -103,6 +105,7 @@ interface LightboxState {
 
 export const WorshipOfferings: React.FC = () => {
   const { profile } = useAuth();
+  const navigate = useNavigate();
   const canEdit = profile?.role === 'admin' || profile?.role === 'treasurer';
 
   const now = useMemo(() => new Date(), []);
@@ -126,6 +129,11 @@ export const WorshipOfferings: React.FC = () => {
 
   // Modal de Cadastro / Edição
   const [showModal, setShowModal] = useState(false);
+
+  useEscapeKey(showModal || Boolean(lightbox), () => {
+    if (lightbox) setLightbox(null);
+    else if (showModal) setShowModal(false);
+  });
   const [editingOffering, setEditingOffering] = useState<WorshipOffering | null>(null);
   const [cashMode, setCashMode] = useState<CashLinkMode>('none');
   const [form, setForm] = useState({
@@ -369,8 +377,8 @@ export const WorshipOfferings: React.FC = () => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const envVal = parseAmount(form.envelope_amount);
-    if (envVal < 0 || !form.envelope_amount.trim()) {
-      toast.error('Informe o valor contado nos envelopes.');
+    if (!form.envelope_amount.trim() || !Number.isFinite(envVal) || envVal <= 0) {
+      toast.error('Informe um valor válido (maior que zero) contado nos envelopes.');
       return;
     }
 
@@ -548,18 +556,20 @@ export const WorshipOfferings: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
+            aria-label="Mês anterior"
             onClick={() => changeMonth(-1)}
             className="rounded-lg border border-zinc-200 p-2 text-zinc-600 hover:bg-zinc-50"
             title="Mês anterior"
           >
             <ChevronLeft size={16} />
           </button>
-          <div className="min-w-[165px] text-center text-sm font-semibold text-zinc-900">
+          <div className="min-w-[145px] text-center text-sm font-semibold text-zinc-900">
             {MONTH_NAMES_PT[selectedMonth]} de {selectedYear}
           </div>
           <button
+            aria-label="Próximo mês"
             onClick={() => changeMonth(1)}
             className="rounded-lg border border-zinc-200 p-2 text-zinc-600 hover:bg-zinc-50"
             title="Próximo mês"
@@ -742,9 +752,14 @@ export const WorshipOfferings: React.FC = () => {
                           </span>
                         )}
                         {off.transaction_id && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/lancamentos?highlight=${encodeURIComponent(off.transaction_id!)}`)}
+                            title="Abrir lançamento vinculado no caixa"
+                            className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 cursor-pointer"
+                          >
                             <Link2 size={11} /> Vinculado ao Caixa
-                          </span>
+                          </button>
                         )}
                       </div>
 

@@ -91,3 +91,6 @@ WHERE s.key = 'monthly_bill_items_fallback'
   AND NULLIF(item->>'id', '') IS NOT NULL
   AND (item->>'year_month') ~ '^\d{4}-\d{2}$'
 ON CONFLICT (id) DO NOTHING;
+
+ALTER TABLE public.recurring_bills ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.monthly_bill_items ENABLE ROW LEVEL SECURITY;

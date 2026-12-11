@@ -28,9 +28,17 @@ function resolveJwtSecret(): string {
   if (process.env.JWT_SECRET && process.env.JWT_SECRET.trim().length >= 16) {
     return process.env.JWT_SECRET.trim();
   }
-  const fallbackSeed = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || supabaseUrl || 'fallback-seed';
-  console.warn('[SECURITY] JWT_SECRET não definido no ambiente. Usando chave derivada; configure JWT_SECRET no .env e na Vercel.');
-  return crypto.createHash('sha256').update(`churchfinance-jwt-v1:${fallbackSeed}`).digest('hex');
+  const isProd = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+  if (isProd) {
+    throw new Error('[SECURITY] JWT_SECRET (mínimo 16 caracteres) é obrigatório em produção.');
+  }
+  const fallbackSeed = process.env.SUPABASE_SERVICE_ROLE_KEY || 'local-dev-only-seed';
+  console.warn('[SECURITY] JWT_SECRET não definido no .env local. Usando chave temporária de desenvolvimento.');
+  return crypto.createHash('sha256').update(`churchfinance-jwt-dev:${fallbackSeed}`).digest('hex');
+}
+
+function getBrazilTodayIso(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 }
 
 const JWT_SECRET = resolveJwtSecret();
@@ -281,12 +289,15 @@ function getValidationError(error: z.ZodError): string {
 // --- PUBLIC ROUTES ---
 
 app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok", backend: "supabase" });
+  res.json({ status: "ok", backend: "supabase", project: "Supabase Cloud" });
 });
 
 app.get("/api/cron/keep-alive", async (req, res) => {
   try {
     const cronSecret = process.env.CRON_SECRET;
+    if (IS_PROD_ENV && !cronSecret) {
+      return res.status(503).json({ error: "CRON_SECRET não configurado em produção." });
+    }
     if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}`) {
       return res.status(401).json({ error: "Não autorizado" });
     }
@@ -808,7 +819,26 @@ app.put("/api/categories/:id", requireAuth, requireRole('admin', 'treasurer'), a
     const updateData: Record<string, any> = {};
     if (v.name !== undefined) updateData.name = v.name;
     if (v.type !== undefined) updateData.type = v.type;
-    if (v.parent_id !== undefined) updateData.parent_id = v.parent_id ? v.parent_id : null;
+    if (v.parent_id !== undefined) {
+      const nextParent = v.parent_id ? v.parent_id : null;
+      if (nextParent === id) {
+        return res.status(400).json({ error: 'Uma categoria não pode ser subcategoria de si mesma.' });
+      }
+      if (nextParent) {
+        const { data: allCats } = await supabase.from('categories').select('id, parent_id');
+        const parentMap = new Map((allCats || []).map((c: any) => [c.id, c.parent_id]));
+        let cursor: string | null | undefined = nextParent;
+        const visited = new Set<string>([id]);
+        while (cursor) {
+          if (visited.has(cursor)) {
+            return res.status(400).json({ error: 'Hierarquia inválida: esta alteração cria um ciclo entre categorias.' });
+          }
+          visited.add(cursor);
+          cursor = parentMap.get(cursor);
+        }
+      }
+      updateData.parent_id = nextParent;
+    }
 
     const { data, error } = await supabase
       .from('categories')
@@ -836,6 +866,25 @@ app.put("/api/categories/:id", requireAuth, requireRole('admin', 'treasurer'), a
 app.delete("/api/categories/:id", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
   try {
     const { id } = req.params;
+
+    const [{ count: txCount, error: txCountErr }, { count: childCount, error: childCountErr }] = await Promise.all([
+      supabase.from('transactions').select('id', { count: 'exact', head: true }).eq('category_id', id),
+      supabase.from('categories').select('id', { count: 'exact', head: true }).eq('parent_id', id)
+    ]);
+    if (txCountErr) throw txCountErr;
+    if (childCountErr) throw childCountErr;
+
+    if ((childCount || 0) > 0) {
+      return res.status(409).json({
+        error: `Não é possível excluir: esta categoria possui ${childCount} subcategoria(s) vinculada(s). Remova ou mova as subcategorias primeiro.`
+      });
+    }
+    if ((txCount || 0) > 0) {
+      return res.status(409).json({
+        error: `Não é possível excluir: existem ${txCount} lançamento(s) vinculado(s) a esta categoria.`
+      });
+    }
+
     const { error } = await supabase
       .from('categories')
       .delete()
@@ -1080,6 +1129,26 @@ app.post("/api/settings", requireAuth, requireRole('admin', 'treasurer'), async 
     const keys = Object.keys(settings);
     if (keys.length === 0) {
       return res.status(400).json({ error: 'Nenhuma configuração informada.' });
+    }
+
+    const ADMIN_ALLOWED_SETTINGS_KEYS = new Set([
+      'app_name',
+      'app_logo',
+      'church_cnpj',
+      'church_address',
+      'church_phone',
+      'church_email',
+      'fiscal_year_start',
+      'reconciliations_data',
+      'historical_totals',
+      'comparative_deductions'
+    ]);
+
+    const invalidKeys = keys.filter(k => !ADMIN_ALLOWED_SETTINGS_KEYS.has(k));
+    if (invalidKeys.length > 0) {
+      return res.status(400).json({
+        error: `Chave(s) de configuração não permitida(s): ${invalidKeys.join(', ')}`
+      });
     }
 
     if (authUser.role !== 'admin') {
@@ -1923,7 +1992,27 @@ app.put("/api/bills/monthly/pay", requireAuth, requireRole('admin', 'treasurer')
     let finalTransactionId = v.transaction_id || null;
     let createdTransaction: any = null;
 
+    // Idempotência: se o registro já estiver vinculado a um lançamento no banco, não cria outro duplicado
+    let existingLinkedTxId: string | null = null;
     if (v.status === 'paid' && v.createTransaction) {
+      if (v.id) {
+        const { data: ex } = await supabase.from('monthly_bill_items').select('transaction_id').eq('id', v.id).maybeSingle();
+        existingLinkedTxId = ex?.transaction_id || null;
+      } else if (v.recurring_bill_id) {
+        const { data: ex } = await supabase
+          .from('monthly_bill_items')
+          .select('transaction_id')
+          .eq('year_month', v.year_month)
+          .eq('recurring_bill_id', v.recurring_bill_id)
+          .maybeSingle();
+        existingLinkedTxId = ex?.transaction_id || null;
+      }
+      if (existingLinkedTxId) {
+        finalTransactionId = existingLinkedTxId;
+      }
+    }
+
+    if (v.status === 'paid' && v.createTransaction && !existingLinkedTxId) {
       if (!paidAmount || paidAmount <= 0) {
         return res.status(400).json({ error: 'Informe um valor pago maior que zero para criar o lançamento no caixa.' });
       }
@@ -2336,7 +2425,21 @@ app.put("/api/worship-offerings/:id", requireAuth, requireRole('admin', 'treasur
     let finalTransactionId = v.transaction_id;
     let createdTransaction: any = null;
 
+    // Idempotência: verifica se esta oferta já possui lançamento vinculado antes de criar outro
+    let existingOfferingTxId: string | null = null;
     if (v.createTransaction) {
+      const { data: exOff } = await supabase
+        .from('worship_offerings')
+        .select('transaction_id')
+        .eq('id', id)
+        .maybeSingle();
+      existingOfferingTxId = exOff?.transaction_id || null;
+      if (existingOfferingTxId) {
+        finalTransactionId = existingOfferingTxId;
+      }
+    }
+
+    if (v.createTransaction && !existingOfferingTxId) {
       const depositedAmount = parseOptionalAmount(v.deposited_amount);
       const txAmount = depositedAmount && depositedAmount > 0 ? depositedAmount : (v.envelope_amount ?? 0);
       if (!txAmount || txAmount <= 0) {
@@ -2347,7 +2450,7 @@ app.put("/api/worship-offerings/:id", requireAuth, requireRole('admin', 'treasur
       }
 
       const attachments = [...(v.receipt_urls || []), ...(v.envelope_urls || [])];
-      const serviceDateStr = v.service_date || nowIso.slice(0, 10);
+      const serviceDateStr = v.service_date || getBrazilTodayIso();
       const txPayload = {
         id: crypto.randomUUID(),
         date: v.deposit_date || serviceDateStr,

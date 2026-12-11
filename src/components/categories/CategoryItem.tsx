@@ -56,9 +56,10 @@ export const CategoryItem: React.FC<CategoryItemProps> = ({
         </div>
 
         {canEdit && (
-          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0 ml-2">
+          <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex-shrink-0 ml-2">
             <button
               type="button"
+              aria-label={`Editar categoria ${category.name}`}
               onClick={(e) => { e.preventDefault(); onEdit(category); }}
               className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-amber-600 hover:bg-amber-50 transition-colors"
             >
@@ -67,6 +68,7 @@ export const CategoryItem: React.FC<CategoryItemProps> = ({
             </button>
             <button
               type="button"
+              aria-label={`Excluir categoria ${category.name}`}
               onClick={(e) => { e.preventDefault(); onDelete(category.id); }}
               className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-zinc-400 hover:text-red-600 hover:bg-red-50 transition-colors"
             >

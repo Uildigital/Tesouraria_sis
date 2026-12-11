@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { 
   TrendingUp, 
   TrendingDown, 
@@ -7,8 +7,13 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   Calendar,
+  CalendarCheck2,
+  Mail,
+  AlertTriangle,
+  CheckCircle2,
   ChevronRight,
-  Plus
+  Plus,
+  RotateCcw
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -17,15 +22,15 @@ import {
   YAxis, 
   CartesianGrid, 
   Tooltip, 
-  ResponsiveContainer,
-  Legend,
-  Cell
+  ResponsiveContainer
 } from 'recharts';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../contexts/AuthContext';
+import { useSettings } from '../contexts/SettingsContext';
 import { apiService } from '../services/apiService';
-import { formatCurrency, formatDate, cn, parseAmount } from '../lib/utils';
+import { formatCurrency, formatDate, cn } from '../lib/utils';
 import {
+  formatIsoDateParts,
   formatYearMonth,
   getMonthDateRange,
   isInternalTransfer,
@@ -39,7 +44,8 @@ import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 
 export const Dashboard: React.FC = () => {
-  const { canEdit, profile } = useAuth();
+  const { canEdit } = useAuth();
+  const { settings } = useSettings();
   const navigate = useNavigate();
   const [stats, setStats] = useState({
     previousBalance: 0,
@@ -49,11 +55,26 @@ export const Dashboard: React.FC = () => {
     correnteBalance: 0,
     poupancaBalance: 0
   });
+  const [opsSummary, setOpsSummary] = useState({
+    billsPending: 0,
+    billsOverdue: 0,
+    billsTotal: 0,
+    envelopesPendingCount: 0,
+    envelopesPendingAmount: 0,
+  });
   const [recentTransactions, setRecentTransactions] = useState<Transaction[]>([]);
+  const [allTxYears, setAllTxYears] = useState<number[]>([]);
   const [chartData, setChartData] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+
+  const availableYears = useMemo(() => {
+    const curr = new Date().getFullYear();
+    const ys = new Set<number>([curr - 1, curr, curr + 1, ...allTxYears]);
+    return Array.from(ys).sort((a, b) => a - b);
+  }, [allTxYears]);
 
   useEffect(() => {
     fetchDashboardData(selectedMonth, selectedYear);
@@ -61,13 +82,73 @@ export const Dashboard: React.FC = () => {
 
   const fetchDashboardData = async (month: number, year: number) => {
     setLoading(true);
+    setLoadError(null);
 
-    const { startDate: startOfMonthStr, endDate: endOfMonthStr } = getMonthDateRange(year, month);
+    const { startDate: startOfMonthStr, endDate: endOfMonthStr, yearMonth } = getMonthDateRange(year, month);
+    const now = new Date();
+    const todayIso = formatIsoDateParts(now.getFullYear(), now.getMonth(), now.getDate());
 
     try {
-      const transactions = await apiService.getTransactions();
+      const [transactions, billsRes, offeringsRes] = await Promise.all([
+        apiService.getTransactions(),
+        apiService.getBills(yearMonth).catch(() => ({ recurringBills: [], monthlyItems: [] })),
+        apiService.getWorshipOfferings(yearMonth).catch(() => ({ items: [] })),
+      ]);
+
+      // Calcula pendências operacionais do mês (Contas a Pagar + Envelopes de Culto)
+      const activeRec = (billsRes.recurringBills || []).filter((r: any) => r.is_active);
+      const monthlyItems = billsRes.monthlyItems || [];
+      const monthlyByRec = new Map<string, any>();
+      for (const m of monthlyItems) {
+        if (m.recurring_bill_id) monthlyByRec.set(m.recurring_bill_id, m);
+      }
+      let billsPending = 0;
+      let billsOverdue = 0;
+      let billsTotal = 0;
+      const lastDayOfMonth = new Date(year, month + 1, 0).getDate();
+      const consumedMonthly = new Set<string>();
+
+      for (const r of activeRec) {
+        const saved = monthlyByRec.get(r.id);
+        if (saved) consumedMonthly.add(saved.id);
+        const st = saved?.status || 'pending';
+        if (st === 'skipped') continue;
+        billsTotal++;
+        if (st === 'pending') {
+          billsPending++;
+          const dIso = formatIsoDateParts(year, month, Math.min(Math.max(1, r.due_day || 10), lastDayOfMonth));
+          if (dIso < todayIso) billsOverdue++;
+        }
+      }
+      for (const m of monthlyItems) {
+        if (consumedMonthly.has(m.id) || m.status === 'skipped') continue;
+        billsTotal++;
+        if (m.status === 'pending') {
+          billsPending++;
+          const dIso = formatIsoDateParts(year, month, Math.min(Math.max(1, m.due_day || 10), lastDayOfMonth));
+          if (dIso < todayIso) billsOverdue++;
+        }
+      }
+
+      const pendingEnvelopes = (offeringsRes.items || []).filter(
+        (o: any) => o.status === 'pending_deposit'
+      );
+      setOpsSummary({
+        billsPending,
+        billsOverdue,
+        billsTotal,
+        envelopesPendingCount: pendingEnvelopes.length,
+        envelopesPendingAmount: sumAmounts(pendingEnvelopes.map((o: any) => o.envelope_amount)),
+      });
 
       if (transactions) {
+        const yearsFound = new Set<number>();
+        for (const t of transactions) {
+          const y = Number((t.date || '').slice(0, 4));
+          if (y >= 2020 && y <= 2100) yearsFound.add(y);
+        }
+        setAllTxYears(Array.from(yearsFound));
+
         const previousBalance = sumSignedTransactions(
           transactions.filter(t => t.date && t.date < startOfMonthStr)
         );
@@ -88,34 +169,35 @@ export const Dashboard: React.FC = () => {
             .map(t => t.amount)
         );
 
-        const currentBalance = sumSignedTransactions(transactions);
+        // Saldos acumulados até o final do mês selecionado (mantendo consistência contábil: Saldo Ant + Entradas - Saídas = Saldo)
+        const transactionsUpToMonth = transactions.filter(t => t.date && t.date <= endOfMonthStr);
+
+        const currentBalance = sumSignedTransactions(transactionsUpToMonth);
 
         const correnteBalance = sumSignedTransactions(
-          transactions.filter(t => t.account === 'Corrente' || !t.account)
+          transactionsUpToMonth.filter(t => t.account === 'Corrente' || !t.account)
         );
 
         const poupancaBalance = sumSignedTransactions(
-          transactions.filter(t => t.account === 'Poupança')
+          transactionsUpToMonth.filter(t => t.account === 'Poupança')
         );
 
-        const sortedTransactions = [...transactions].sort((a, b) => {
+        const sortedMonthTx = [...(currentMonthTransactions.length > 0 ? currentMonthTransactions : transactions)].sort((a, b) => {
           const dateA = new Date(`${a.date}T${a.time || '00:00'}`).getTime();
           const dateB = new Date(`${b.date}T${b.time || '00:00'}`).getTime();
           
           if (dateA !== dateB) {
-            return dateB - dateA; // Newest days first on dashboard
+            return dateB - dateA;
           }
           
-          // For same day, preserve entry order (Ascending within the day)
           const createA = new Date(a.created_at || 0).getTime();
           const createB = new Date(b.created_at || 0).getTime();
           return createA - createB;
         });
 
         setStats({ previousBalance, income, expenses, currentBalance, correnteBalance, poupancaBalance });
-        setRecentTransactions(sortedTransactions.slice(0, 5));
+        setRecentTransactions(sortedMonthTx.slice(0, 5));
 
-        // Generate real chart data from transactions (last 6 months including selected)
         const monthsData: any[] = [];
         const monthNames = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
         
@@ -144,6 +226,7 @@ export const Dashboard: React.FC = () => {
       }
     } catch (error: any) {
       console.error('Error fetching dashboard data:', error);
+      setLoadError(error.message || 'Falha ao carregar os dados do painel.');
       toast.error('Erro ao carregar dashboard: ' + error.message);
     } finally {
       setLoading(false);
@@ -194,15 +277,15 @@ export const Dashboard: React.FC = () => {
             variants={itemVariants}
             className="mt-1 text-zinc-500"
           >
-            Bem-vindo ao painel de controle da <span className="font-semibold text-zinc-900">Igreja</span>.
+            Bem-vindo ao painel de controle da <span className="font-semibold text-zinc-900">{settings.app_name || 'Igreja'}</span>.
           </motion.p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {canEdit && (
             <motion.button 
               variants={itemVariants}
-              onClick={() => navigate(`/lancamentos`)}
-              className="flex items-center gap-2 rounded-2xl bg-zinc-900 px-6 py-3 text-sm font-bold text-white hover:bg-zinc-800 transition-all shadow-lg shadow-zinc-200"
+              onClick={() => navigate(`/lancamentos?novo=1`)}
+              className="flex items-center gap-2 rounded-2xl bg-zinc-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-zinc-800 transition-all shadow-lg shadow-zinc-200"
             >
               <Plus className="h-5 w-5" />
               Novo Lançamento
@@ -214,6 +297,7 @@ export const Dashboard: React.FC = () => {
           >
             <Calendar className="h-4 w-4 text-emerald-600" />
             <select 
+              aria-label="Selecionar mês"
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
               className="bg-transparent text-sm font-medium text-zinc-600 focus:outline-none cursor-pointer"
@@ -223,17 +307,34 @@ export const Dashboard: React.FC = () => {
               ))}
             </select>
             <select 
+              aria-label="Selecionar ano"
               value={selectedYear}
               onChange={(e) => setSelectedYear(parseInt(e.target.value))}
               className="bg-transparent text-sm font-medium text-zinc-600 focus:outline-none cursor-pointer border-l border-zinc-100 pl-2"
             >
-              {[2024, 2025, 2026, 2027].map(y => (
+              {availableYears.map(y => (
                 <option key={y} value={y}>{y}</option>
               ))}
             </select>
           </motion.div>
         </div>
       </div>
+
+      {loadError && (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm text-rose-800">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-rose-600" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => fetchDashboardData(selectedMonth, selectedYear)}
+            className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-rose-700"
+          >
+            <RotateCcw size={13} /> Tentar novamente
+          </button>
+        </div>
+      )}
 
       <div className="grid gap-4 grid-cols-2 lg:grid-cols-4">
         {kpis.map((kpi) => (
@@ -245,18 +346,120 @@ export const Dashboard: React.FC = () => {
           >
             <div className="flex items-center justify-between">
               <div className={cn("rounded-xl sm:rounded-2xl p-2 sm:p-3", kpi.bg)}>
-                <kpi.icon className={cn("h-5 w-5 sm:h-6 sm:h-6", kpi.color)} />
+                <kpi.icon className={cn("h-5 w-5 sm:h-6 sm:w-6", kpi.color)} />
               </div>
             </div>
             <div className="mt-4 sm:mt-6">
-              <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-400">{kpi.name}</p>
-              <h3 className="mt-1 text-lg sm:text-3xl font-bold tracking-tight text-zinc-900 truncate">
-                {formatCurrency(kpi.value)}
-              </h3>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">{kpi.name}</p>
+              {loading ? (
+                <div className="mt-2 h-7 sm:h-9 w-28 sm:w-36 animate-pulse rounded-lg bg-zinc-100" />
+              ) : (
+                <h3
+                  className="mt-1 text-lg sm:text-3xl font-bold tracking-tight text-zinc-900 truncate tabular-nums"
+                  title={formatCurrency(kpi.value)}
+                >
+                  {formatCurrency(kpi.value)}
+                </h3>
+              )}
             </div>
           </motion.div>
         ))}
       </div>
+
+      {/* Painel de Pendências Operacionais do Mês */}
+      {!loading && (opsSummary.billsTotal > 0 || opsSummary.envelopesPendingCount > 0) && (
+        <motion.div variants={itemVariants} className="grid gap-4 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => navigate('/contas-a-pagar')}
+            className={cn(
+              "premium-card p-5 text-left flex items-center justify-between gap-4 border-l-4 transition-all hover:shadow-md",
+              opsSummary.billsOverdue > 0
+                ? "border-l-rose-500"
+                : opsSummary.billsPending > 0
+                ? "border-l-amber-500"
+                : "border-l-emerald-500"
+            )}
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className={cn(
+                  "rounded-xl p-2.5 shrink-0",
+                  opsSummary.billsOverdue > 0
+                    ? "bg-rose-50 text-rose-600"
+                    : opsSummary.billsPending > 0
+                    ? "bg-amber-50 text-amber-600"
+                    : "bg-emerald-50 text-emerald-600"
+                )}
+              >
+                <CalendarCheck2 size={20} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold uppercase tracking-wider text-zinc-500">
+                  Contas a Pagar do Mês
+                </p>
+                <p className="mt-0.5 text-sm font-bold text-zinc-900">
+                  {opsSummary.billsPending === 0 ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-700">
+                      <CheckCircle2 size={14} /> Todas as {opsSummary.billsTotal} contas pagas!
+                    </span>
+                  ) : (
+                    <>
+                      {opsSummary.billsPending} pendente(s) de {opsSummary.billsTotal}
+                      {opsSummary.billsOverdue > 0 && (
+                        <span className="ml-1.5 text-rose-600">
+                          · {opsSummary.billsOverdue} vencida(s)
+                        </span>
+                      )}
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="h-5 w-5 shrink-0 text-zinc-400" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/ofertas-de-culto')}
+            className={cn(
+              "premium-card p-5 text-left flex items-center justify-between gap-4 border-l-4 transition-all hover:shadow-md",
+              opsSummary.envelopesPendingCount > 0 ? "border-l-amber-500" : "border-l-emerald-500"
+            )}
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className={cn(
+                  "rounded-xl p-2.5 shrink-0",
+                  opsSummary.envelopesPendingCount > 0
+                    ? "bg-amber-50 text-amber-600"
+                    : "bg-emerald-50 text-emerald-600"
+                )}
+              >
+                <Mail size={20} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold uppercase tracking-wider text-zinc-500">
+                  Ofertas de Culto (Envelopes)
+                </p>
+                <p className="mt-0.5 text-sm font-bold text-zinc-900">
+                  {opsSummary.envelopesPendingCount === 0 ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-700">
+                      <CheckCircle2 size={14} /> Nenhum envelope aguardando depósito
+                    </span>
+                  ) : (
+                    <span className="text-amber-700">
+                      {opsSummary.envelopesPendingCount} aguardando depósito (
+                      {formatCurrency(opsSummary.envelopesPendingAmount)})
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="h-5 w-5 shrink-0 text-zinc-400" />
+          </button>
+        </motion.div>
+      )}
 
       <motion.div 
         variants={itemVariants}
@@ -291,12 +494,12 @@ export const Dashboard: React.FC = () => {
       <div className="grid gap-8 lg:grid-cols-3">
         <motion.div 
           variants={itemVariants}
-          className="lg:col-span-2 premium-card p-8"
+          className="lg:col-span-2 premium-card p-5 sm:p-8"
         >
-          <div className="mb-8 flex items-center justify-between">
+          <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3 className="font-display text-2xl font-bold text-zinc-900">Fluxo de Caixa</h3>
-              <p className="text-sm text-zinc-500">Comparativo de receitas e despesas nos últimos meses.</p>
+              <p className="text-sm text-zinc-500">Comparativo de receitas e despesas nos últimos 6 meses.</p>
             </div>
             <div className="flex items-center gap-4">
               <div className="flex items-center gap-2">
@@ -309,23 +512,27 @@ export const Dashboard: React.FC = () => {
               </div>
             </div>
           </div>
-          <div className="h-[350px] w-full min-h-[350px] relative">
+          <div className="h-[320px] sm:h-[350px] w-full min-h-[320px] relative">
             {chartData.length > 0 && (
-              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={350}>
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={320}>
                 <BarChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f4f4f5" />
                   <XAxis 
                     dataKey="name" 
                     axisLine={false} 
                     tickLine={false} 
-                    tick={{ fill: '#a1a1aa', fontSize: 12 }} 
+                    tick={{ fill: '#71717a', fontSize: 12 }} 
                     dy={10}
                   />
                   <YAxis 
                     axisLine={false} 
                     tickLine={false} 
-                    tick={{ fill: '#a1a1aa', fontSize: 12 }} 
-                    tickFormatter={(v) => `R$ ${Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`}
+                    width={58}
+                    tick={{ fill: '#71717a', fontSize: 11 }} 
+                    tickFormatter={(v) => {
+                      const n = Number(v);
+                      return Math.abs(n) >= 1000 ? `R$ ${(n / 1000).toFixed(0)}k` : `R$ ${n}`;
+                    }}
                   />
                   <Tooltip 
                     cursor={{ fill: '#f8fafc' }}
@@ -360,9 +567,9 @@ export const Dashboard: React.FC = () => {
 
         <motion.div 
           variants={itemVariants}
-          className="premium-card p-8"
+          className="premium-card p-5 sm:p-8"
         >
-          <div className="mb-8 flex items-center justify-between">
+          <div className="mb-6 flex items-center justify-between">
             <h3 className="font-display text-2xl font-bold text-zinc-900">Atividade</h3>
             <button 
               onClick={() => navigate(`/lancamentos`)}
@@ -371,46 +578,46 @@ export const Dashboard: React.FC = () => {
               Ver Tudo
             </button>
           </div>
-          <div className="space-y-6">
+          <div className="space-y-5">
             <AnimatePresence>
               {recentTransactions.map((t, index) => (
                 <motion.div 
                   key={t.id}
                   initial={{ x: 20, opacity: 0 }}
                   animate={{ x: 0, opacity: 1 }}
-                  transition={{ delay: index * 0.1 }}
-                  onClick={() => navigate(`/lancamentos`)}
-                  className="flex items-center justify-between group cursor-pointer"
+                  transition={{ delay: index * 0.08 }}
+                  onClick={() => navigate(`/lancamentos?highlight=${encodeURIComponent(t.id)}`)}
+                  className="flex items-center justify-between gap-3 group cursor-pointer"
                 >
-                  <div className="flex items-center">
+                  <div className="flex items-center min-w-0">
                     <div className={cn(
-                      "mr-4 flex h-12 w-12 items-center justify-center rounded-2xl transition-transform group-hover:scale-110",
+                      "mr-3 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition-transform group-hover:scale-105",
                       t.type === 'income' ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600"
                     )}>
-                      {t.type === 'income' ? <ArrowUpRight size={22} /> : <ArrowDownRight size={22} />}
+                      {t.type === 'income' ? <ArrowUpRight size={20} /> : <ArrowDownRight size={20} />}
                     </div>
-                    <div>
-                      <p className="text-sm font-bold text-zinc-900 group-hover:text-emerald-600 transition-colors">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-zinc-900 truncate group-hover:text-emerald-600 transition-colors">
                         {t.description}
                       </p>
                       <div className="flex items-center gap-2">
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                        <p className="text-[11px] font-semibold text-zinc-500 truncate">
                           {t.category?.name || 'Sem Categoria'}
                         </p>
-                        <span className="text-[8px] font-bold uppercase px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500">
+                        <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-600 shrink-0">
                           {t.account || 'Corrente'}
                         </span>
                       </div>
                     </div>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <p className={cn(
-                      "text-sm font-bold",
+                      "text-sm font-bold tabular-nums",
                       t.type === 'income' ? "text-emerald-600" : "text-rose-600"
                     )}>
                       {t.type === 'income' ? '+' : '-'}{formatCurrency(t.amount)}
                     </p>
-                    <p className="text-[10px] text-zinc-400">
+                    <p className="text-[11px] text-zinc-500">
                       {formatDate(t.date)}
                     </p>
                   </div>
