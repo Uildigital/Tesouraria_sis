@@ -4,6 +4,7 @@ import {
   LayoutDashboard, 
   ArrowLeftRight, 
   CalendarCheck2,
+  Mail,
   FileText, 
   Settings, 
   LogOut,
@@ -80,6 +81,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { name: 'Dashboard', href: `/dashboard`, icon: LayoutDashboard },
     { name: 'Lançamentos', href: `/lancamentos`, icon: ArrowLeftRight },
     { name: 'Contas a Pagar', href: `/contas-a-pagar`, icon: CalendarCheck2 },
+    { name: 'Ofertas de Culto', href: `/ofertas-de-culto`, icon: Mail },
     { name: 'Relatórios', href: `/relatorios`, icon: FileText },
     ...(profile?.role === 'admin' || profile?.role === 'viewer' ? [
       { name: 'Conferência', href: `/conferencia`, icon: ShieldCheck },

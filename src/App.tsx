@@ -11,6 +11,7 @@ import { Toaster } from 'sonner';
 const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m.Dashboard })));
 const Transactions = lazy(() => import('./pages/Transactions').then(m => ({ default: m.Transactions })));
 const BillsPayable = lazy(() => import('./pages/BillsPayable').then(m => ({ default: m.BillsPayable })));
+const WorshipOfferings = lazy(() => import('./pages/WorshipOfferings').then(m => ({ default: m.WorshipOfferings })));
 const Reports = lazy(() => import('./pages/Reports').then(m => ({ default: m.Reports })));
 const Settings = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })));
 const Users = lazy(() => import('./pages/Users').then(m => ({ default: m.Users })));
@@ -37,6 +38,7 @@ export default function App() {
                   <Route path="/dashboard" element={<Dashboard />} />
                   <Route path="/lancamentos" element={<Transactions />} />
                   <Route path="/contas-a-pagar" element={<BillsPayable />} />
+                  <Route path="/ofertas-de-culto" element={<WorshipOfferings />} />
                   <Route path="/relatorios" element={<Reports />} />
                   <Route path="/conferencia" element={<Reconciliation />} />
                   <Route path="/equipe" element={<Users />} />

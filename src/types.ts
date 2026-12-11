@@ -77,3 +77,23 @@ export interface MonthlyBillItem {
   updated_at?: string;
 }
 
+export type WorshipOfferingStatus = 'pending_deposit' | 'deposited';
+
+export interface WorshipOffering {
+  id: string;
+  service_date: string; // YYYY-MM-DD
+  service_name: string;
+  envelope_amount: number;
+  deposited_amount: number | null;
+  deposit_date: string | null; // YYYY-MM-DD
+  status: WorshipOfferingStatus;
+  account: 'Corrente' | 'Poupança';
+  counted_by: string | null;
+  notes: string | null;
+  envelope_urls: string[];
+  receipt_urls: string[];
+  transaction_id: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+

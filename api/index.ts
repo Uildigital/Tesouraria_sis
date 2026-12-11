@@ -1463,7 +1463,7 @@ const signUploadSchema = z.object({
   fileName: z.string().trim().min(1).max(255),
   mimeType: z.string().trim().min(1),
   fileSize: z.coerce.number().int().positive().max(MAX_UPLOAD_BYTES, 'Arquivo excede o limite máximo de 10 MB'),
-  folder: z.string().trim().regex(/^(transactions|reconciliations\/\d{4}\/\d{1,2})$/, 'Pasta de destino não permitida')
+  folder: z.string().trim().regex(/^(transactions|reconciliations\/\d{4}\/\d{1,2}|offerings\/\d{4}\/\d{1,2})$/, 'Pasta de destino não permitida')
 });
 
 app.post("/api/uploads/sign", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
@@ -2153,6 +2153,301 @@ app.delete("/api/bills/monthly/:id", requireAuth, requireRole('admin', 'treasure
   } catch (error: any) {
     console.error('Delete monthly bill error:', error);
     res.status(500).json({ error: 'Erro ao excluir conta do mês.' });
+  }
+});
+
+// --- WORSHIP OFFERINGS (OFERTAS DE CULTO / ENVELOPES & DEPÓSITOS) ROUTES ---
+
+const worshipOfferingPayloadSchema = z.object({
+  service_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data do culto inválida (use YYYY-MM-DD)'),
+  service_name: z.string().trim().min(1, 'Informe a identificação do culto').max(160).default('Culto de Domingo'),
+  envelope_amount: z.coerce.number().min(0, 'Valor no envelope inválido'),
+  deposited_amount: optionalAmountSchema,
+  deposit_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable().or(z.literal('')),
+  status: z.enum(['pending_deposit', 'deposited']).default('pending_deposit'),
+  account: z.enum(['Corrente', 'Poupança']).default('Corrente'),
+  counted_by: z.string().trim().max(240).optional().nullable(),
+  notes: z.string().trim().max(600).optional().nullable(),
+  envelope_urls: z.array(z.string().trim().min(1).max(2048)).max(20).default([]),
+  receipt_urls: z.array(z.string().trim().min(1).max(2048)).max(20).default([]),
+  transaction_id: z.string().trim().optional().nullable(),
+  createTransaction: z.boolean().optional().default(false),
+  category_id: z.string().trim().optional().nullable()
+});
+
+function normalizeOfferingRow(row: any) {
+  return {
+    ...row,
+    envelope_amount: Number(row.envelope_amount || 0),
+    deposited_amount:
+      row.deposited_amount !== null && row.deposited_amount !== undefined
+        ? Number(row.deposited_amount)
+        : null,
+    envelope_urls: Array.isArray(row.envelope_urls) ? row.envelope_urls : [],
+    receipt_urls: Array.isArray(row.receipt_urls) ? row.receipt_urls : []
+  };
+}
+
+app.get("/api/worship-offerings", requireAuth, async (req, res) => {
+  try {
+    const yearMonth = typeof req.query.yearMonth === 'string' ? req.query.yearMonth.trim() : '';
+    if (yearMonth && !/^\d{4}-\d{2}$/.test(yearMonth)) {
+      return res.status(400).json({ error: 'Parâmetro yearMonth inválido (use YYYY-MM).' });
+    }
+
+    let query = supabase
+      .from('worship_offerings')
+      .select('*')
+      .order('service_date', { ascending: false })
+      .order('created_at', { ascending: false });
+
+    if (yearMonth) {
+      query = query.like('service_date', `${yearMonth}-%`);
+    }
+
+    const { data, error } = await query;
+    if (error && isMissingTableError(error)) {
+      const all = await readSettingsJsonArray<any>('worship_offerings_fallback');
+      const filtered = yearMonth
+        ? all.filter((it) => String(it.service_date || '').startsWith(`${yearMonth}-`))
+        : all;
+      filtered.sort((a, b) => String(b.service_date || '').localeCompare(String(a.service_date || '')));
+      return res.json({ items: filtered.map(normalizeOfferingRow), storageMode: 'fallback' });
+    }
+    if (error) throw error;
+
+    res.json({ items: (data || []).map(normalizeOfferingRow), storageMode: 'structured' });
+  } catch (error: any) {
+    console.error('Get worship offerings error:', error);
+    res.status(500).json({ error: 'Erro ao carregar ofertas de culto.' });
+  }
+});
+
+app.post("/api/worship-offerings", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const parsed = worshipOfferingPayloadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const authUser = req.authUser!;
+    const v = parsed.data;
+    const nowIso = new Date().toISOString();
+    const depositedAmount = parseOptionalAmount(v.deposited_amount);
+    const depositDate = v.deposit_date ? v.deposit_date : null;
+    let finalTransactionId = v.transaction_id || null;
+    let createdTransaction: any = null;
+
+    if (v.createTransaction) {
+      const txAmount = depositedAmount && depositedAmount > 0 ? depositedAmount : v.envelope_amount;
+      if (!txAmount || txAmount <= 0) {
+        return res.status(400).json({ error: 'Informe um valor maior que zero para lançar no caixa.' });
+      }
+      if (!v.category_id) {
+        return res.status(400).json({ error: 'Selecione a categoria de receita para lançar no caixa.' });
+      }
+
+      const attachments = [...v.receipt_urls, ...v.envelope_urls];
+      const txPayload = {
+        id: crypto.randomUUID(),
+        date: depositDate || v.service_date,
+        time: null,
+        description: `${v.service_name} (${v.service_date.split('-').reverse().join('/')})`,
+        amount: Number(txAmount.toFixed(2)),
+        type: 'income',
+        category_id: v.category_id,
+        account: v.account,
+        observation: v.notes
+          ? `[Ofertas de Culto] ${v.notes}`
+          : `[Ofertas de Culto] Contagem: ${v.counted_by || 'Tesouraria'}`,
+        attachment_url: attachments.length > 0 ? JSON.stringify(attachments) : null,
+        user_id: authUser.id,
+        status: 'completed'
+      };
+
+      const { data: txData, error: txErr } = await supabase
+        .from('transactions')
+        .insert([txPayload])
+        .select()
+        .single();
+      if (txErr) throw txErr;
+
+      finalTransactionId = txData.id;
+      createdTransaction = txData;
+    }
+
+    const row = {
+      id: crypto.randomUUID(),
+      service_date: v.service_date,
+      service_name: v.service_name,
+      envelope_amount: Number(v.envelope_amount.toFixed(2)),
+      deposited_amount: v.status === 'deposited' ? (depositedAmount ?? Number(v.envelope_amount.toFixed(2))) : depositedAmount,
+      deposit_date: depositDate,
+      status: v.status,
+      account: v.account,
+      counted_by: v.counted_by || null,
+      notes: v.notes || null,
+      envelope_urls: v.envelope_urls,
+      receipt_urls: v.receipt_urls,
+      transaction_id: finalTransactionId,
+      created_at: nowIso,
+      updated_at: nowIso
+    };
+
+    const { data, error } = await supabase
+      .from('worship_offerings')
+      .insert([row])
+      .select()
+      .single();
+
+    let saved = data || row;
+    if (error && isMissingTableError(error)) {
+      const existing = await readSettingsJsonArray<any>('worship_offerings_fallback');
+      await writeSettingsJsonArray('worship_offerings_fallback', [row, ...existing]);
+      saved = row;
+    } else if (error) {
+      throw error;
+    }
+
+    await logAction(
+      authUser.email,
+      'Registrou Oferta de Culto',
+      `Por "${authUser.full_name}": ${v.service_name} (${v.service_date}) — Envelope: R$ ${row.envelope_amount.toFixed(2)}${createdTransaction ? ' [Lançada no caixa]' : ''}`
+    );
+
+    res.json({ success: true, item: normalizeOfferingRow(saved), createdTransaction });
+  } catch (error: any) {
+    console.error('Create worship offering error:', error);
+    res.status(500).json({ error: 'Erro ao registrar oferta de culto.' });
+  }
+});
+
+app.put("/api/worship-offerings/:id", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const parsed = worshipOfferingPayloadSchema.partial().safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: getValidationError(parsed.error) });
+    }
+
+    const authUser = req.authUser!;
+    const v = parsed.data;
+    const nowIso = new Date().toISOString();
+    let finalTransactionId = v.transaction_id;
+    let createdTransaction: any = null;
+
+    if (v.createTransaction) {
+      const depositedAmount = parseOptionalAmount(v.deposited_amount);
+      const txAmount = depositedAmount && depositedAmount > 0 ? depositedAmount : (v.envelope_amount ?? 0);
+      if (!txAmount || txAmount <= 0) {
+        return res.status(400).json({ error: 'Informe um valor maior que zero para lançar no caixa.' });
+      }
+      if (!v.category_id) {
+        return res.status(400).json({ error: 'Selecione a categoria de receita para lançar no caixa.' });
+      }
+
+      const attachments = [...(v.receipt_urls || []), ...(v.envelope_urls || [])];
+      const serviceDateStr = v.service_date || nowIso.slice(0, 10);
+      const txPayload = {
+        id: crypto.randomUUID(),
+        date: v.deposit_date || serviceDateStr,
+        time: null,
+        description: `${v.service_name || 'Ofertas de Culto'} (${serviceDateStr.split('-').reverse().join('/')})`,
+        amount: Number(txAmount.toFixed(2)),
+        type: 'income',
+        category_id: v.category_id,
+        account: v.account || 'Corrente',
+        observation: v.notes
+          ? `[Ofertas de Culto] ${v.notes}`
+          : `[Ofertas de Culto] Contagem: ${v.counted_by || 'Tesouraria'}`,
+        attachment_url: attachments.length > 0 ? JSON.stringify(attachments) : null,
+        user_id: authUser.id,
+        status: 'completed'
+      };
+
+      const { data: txData, error: txErr } = await supabase
+        .from('transactions')
+        .insert([txPayload])
+        .select()
+        .single();
+      if (txErr) throw txErr;
+
+      finalTransactionId = txData.id;
+      createdTransaction = txData;
+    }
+
+    const updates: Record<string, any> = { updated_at: nowIso };
+    if (v.service_date !== undefined) updates.service_date = v.service_date;
+    if (v.service_name !== undefined) updates.service_name = v.service_name;
+    if (v.envelope_amount !== undefined) updates.envelope_amount = Number(v.envelope_amount.toFixed(2));
+    if (v.deposited_amount !== undefined) updates.deposited_amount = parseOptionalAmount(v.deposited_amount);
+    if (v.deposit_date !== undefined) updates.deposit_date = v.deposit_date ? v.deposit_date : null;
+    if (v.status !== undefined) updates.status = v.status;
+    if (v.account !== undefined) updates.account = v.account;
+    if (v.counted_by !== undefined) updates.counted_by = v.counted_by || null;
+    if (v.notes !== undefined) updates.notes = v.notes || null;
+    if (v.envelope_urls !== undefined) updates.envelope_urls = v.envelope_urls;
+    if (v.receipt_urls !== undefined) updates.receipt_urls = v.receipt_urls;
+    if (finalTransactionId !== undefined) updates.transaction_id = finalTransactionId || null;
+
+    const { data, error } = await supabase
+      .from('worship_offerings')
+      .update(updates)
+      .eq('id', id)
+      .select()
+      .single();
+
+    let saved = data;
+    if (error && isMissingTableError(error)) {
+      const existing = await readSettingsJsonArray<any>('worship_offerings_fallback');
+      const idx = existing.findIndex((it) => it.id === id);
+      if (idx === -1) return res.status(404).json({ error: 'Registro não encontrado.' });
+      existing[idx] = { ...existing[idx], ...updates };
+      await writeSettingsJsonArray('worship_offerings_fallback', existing);
+      saved = existing[idx];
+    } else if (error) {
+      throw error;
+    }
+
+    await logAction(
+      authUser.email,
+      'Atualizou Oferta de Culto',
+      `Por "${authUser.full_name}": ${saved?.service_name || id} (${saved?.service_date || ''})${createdTransaction ? ' [Lançada no caixa]' : ''}`
+    );
+
+    res.json({ success: true, item: normalizeOfferingRow(saved), createdTransaction });
+  } catch (error: any) {
+    console.error('Update worship offering error:', error);
+    res.status(500).json({ error: 'Erro ao atualizar oferta de culto.' });
+  }
+});
+
+app.delete("/api/worship-offerings/:id", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const { error } = await supabase
+      .from('worship_offerings')
+      .delete()
+      .eq('id', id);
+
+    if (error && isMissingTableError(error)) {
+      const existing = await readSettingsJsonArray<any>('worship_offerings_fallback');
+      await writeSettingsJsonArray('worship_offerings_fallback', existing.filter((it) => it.id !== id));
+    } else if (error) {
+      throw error;
+    }
+
+    const authUser = req.authUser!;
+    await logAction(
+      authUser.email,
+      'Excluiu Oferta de Culto',
+      `Por "${authUser.full_name}": ID ${id}`
+    );
+
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error('Delete worship offering error:', error);
+    res.status(500).json({ error: 'Erro ao excluir registro de oferta de culto.' });
   }
 });
 

@@ -1,4 +1,4 @@
-import { Transaction, Category, RecurringBill, MonthlyBillItem, BillStatus } from '../types';
+import { Transaction, Category, RecurringBill, MonthlyBillItem, BillStatus, WorshipOffering, WorshipOfferingStatus } from '../types';
 import { supabase } from '../lib/supabase';
 
 const API_BASE = '/api';
@@ -450,6 +450,72 @@ export const apiService = {
       `/bills/monthly/${encodeURIComponent(id)}`,
       { method: 'DELETE' },
       { fallbackError: 'Falha ao remover conta do mês' }
+    );
+  },
+
+  // Worship Offerings (Ofertas de Culto — Envelopes & Depósitos)
+  async getWorshipOfferings(yearMonth?: string): Promise<{
+    items: WorshipOffering[];
+    storageMode: 'structured' | 'fallback';
+  }> {
+    const query = yearMonth ? `?yearMonth=${encodeURIComponent(yearMonth)}` : '';
+    return apiFetch(`/worship-offerings${query}`, {}, { fallbackError: 'Falha ao carregar ofertas de culto' });
+  },
+
+  async createWorshipOffering(data: {
+    service_date: string;
+    service_name: string;
+    envelope_amount: number;
+    deposited_amount?: number | null;
+    deposit_date?: string | null;
+    status: WorshipOfferingStatus;
+    account: 'Corrente' | 'Poupança';
+    counted_by?: string | null;
+    notes?: string | null;
+    envelope_urls: string[];
+    receipt_urls: string[];
+    transaction_id?: string | null;
+    createTransaction?: boolean;
+    category_id?: string | null;
+  }): Promise<{ success: boolean; item: WorshipOffering; createdTransaction?: Transaction | null }> {
+    return apiFetch(
+      '/worship-offerings',
+      { method: 'POST', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao registrar oferta de culto' }
+    );
+  },
+
+  async updateWorshipOffering(
+    id: string,
+    data: Partial<{
+      service_date: string;
+      service_name: string;
+      envelope_amount: number;
+      deposited_amount: number | null;
+      deposit_date: string | null;
+      status: WorshipOfferingStatus;
+      account: 'Corrente' | 'Poupança';
+      counted_by: string | null;
+      notes: string | null;
+      envelope_urls: string[];
+      receipt_urls: string[];
+      transaction_id: string | null;
+      createTransaction: boolean;
+      category_id: string | null;
+    }>
+  ): Promise<{ success: boolean; item: WorshipOffering; createdTransaction?: Transaction | null }> {
+    return apiFetch(
+      `/worship-offerings/${encodeURIComponent(id)}`,
+      { method: 'PUT', body: JSON.stringify(data) },
+      { fallbackError: 'Falha ao atualizar oferta de culto' }
+    );
+  },
+
+  async deleteWorshipOffering(id: string): Promise<{ success: boolean }> {
+    return apiFetch(
+      `/worship-offerings/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      { fallbackError: 'Falha ao excluir oferta de culto' }
     );
   }
 };
