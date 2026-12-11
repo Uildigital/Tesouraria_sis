@@ -21,10 +21,12 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import { cn } from '../lib/utils';
 import { apiService } from '../services/apiService';
+import { useConfirm } from '../components/ConfirmDialog';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 
 export const Users: React.FC = () => {
   const { profile } = useAuth();
+  const confirm = useConfirm();
   const [users, setUsers] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
@@ -141,7 +143,13 @@ export const Users: React.FC = () => {
   };
 
   const removeUser = async (userId: string) => {
-    if (!window.confirm('Tem certeza que deseja remover este membro permanentemente? Esta ação não pode ser desfeita.')) return;
+    const ok = await confirm({
+      title: 'Remover membro',
+      description: 'Tem certeza que deseja remover este membro permanentemente? Esta ação não pode ser desfeita.',
+      confirmLabel: 'Remover membro',
+      variant: 'danger',
+    });
+    if (!ok) return;
     
     try {
       await apiService.deleteUser(userId);

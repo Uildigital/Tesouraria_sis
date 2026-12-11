@@ -19,8 +19,134 @@ app.use(helmet({
 }));
 app.use(express.json({ limit: '2mb' }));
 
-const supabaseUrl = process.env.VITE_SUPABASE_URL || '';
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || '';
+// --- SECURITY HELPERS (CSRF, SAFE URLS, STORAGE CLEANUP) ---
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export function isSafeHttpUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') return true;
+    if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeAttachmentValue(raw: string | null | undefined): boolean {
+  if (raw === null || raw === undefined) return true;
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!Array.isArray(parsed)) return false;
+      return parsed.every((item) => typeof item === 'string' && isSafeHttpUrl(item));
+    } catch {
+      return false;
+    }
+  }
+  return isSafeHttpUrl(trimmed);
+}
+
+export function extractStoragePathsFromValue(raw: string | string[] | null | undefined): string[] {
+  if (!raw) return [];
+  let urls: string[] = [];
+  if (Array.isArray(raw)) {
+    urls = raw.filter((u): u is string => typeof u === 'string');
+  } else {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          urls = parsed.filter((u): u is string => typeof u === 'string');
+        }
+      } catch {
+        urls = [];
+      }
+    } else {
+      urls = [trimmed];
+    }
+  }
+
+  const marker = '/storage/v1/object/public/attachments/';
+  const paths: string[] = [];
+  for (const url of urls) {
+    const idx = url.indexOf(marker);
+    if (idx === -1) continue;
+    const rawPath = url.slice(idx + marker.length).split('?')[0];
+    try {
+      const decoded = decodeURIComponent(rawPath).replace(/^\/+/, '');
+      if (decoded && !decoded.includes('..')) {
+        paths.push(decoded);
+      }
+    } catch {
+      // ignore malformed path
+    }
+  }
+  return Array.from(new Set(paths));
+}
+
+export function isAllowedCsrfRequest(req: Pick<Request, 'method' | 'headers'>): boolean {
+  const method = (req.method || 'GET').toUpperCase();
+  if (!MUTATING_METHODS.has(method)) return true;
+
+  // Requisições autenticadas via Bearer explícito não são vulneráveis a CSRF de cookie
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    return true;
+  }
+
+  // Sem cookie de sessão não há autenticação baseada em cookie para explorar
+  const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
+  if (!cookieHeader.includes(`${AUTH_COOKIE_NAME}=`)) {
+    return true;
+  }
+
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  const matchesHost = (urlStr: string): boolean => {
+    try {
+      const u = new URL(urlStr);
+      const originHost = u.host.toLowerCase();
+      if (rawHost && originHost === rawHost) return true;
+      const isLocalOrigin = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+      const isLocalHost = rawHost.startsWith('localhost') || rawHost.startsWith('127.0.0.1');
+      return isLocalOrigin && isLocalHost;
+    } catch {
+      return false;
+    }
+  };
+
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (origin) return matchesHost(origin);
+
+  const referer = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+  if (referer) return matchesHost(referer);
+
+  // Sem Origin/Referer (ex.: proxy strip): exige cabeçalho customizado impossível em form CSRF simples
+  const xrw = typeof req.headers['x-requested-with'] === 'string' ? req.headers['x-requested-with'] : '';
+  return xrw.toLowerCase() === 'xmlhttprequest';
+}
+
+app.use('/api', (req, res, next) => {
+  if (!isAllowedCsrfRequest(req)) {
+    return res.status(403).json({ error: 'Origem da requisição não autorizada (proteção CSRF).' });
+  }
+  return next();
+});
+
+const supabaseUrl = process.env.VITE_SUPABASE_URL || 'https://placeholder.supabase.co';
+const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || 'placeholder-key';
 const supabase = createClient(supabaseUrl, supabaseKey);
 
 // --- JWT CONFIGURATION ---
@@ -240,6 +366,34 @@ const changePasswordSchema = z.object({
   newPassword: z.string().min(6, 'A nova senha deve ter pelo menos 6 caracteres')
 });
 
+async function cleanupStoragePaths(paths: string[]) {
+  if (!paths.length) return;
+  try {
+    const { error } = await supabase.storage.from('attachments').remove(paths);
+    if (error) {
+      console.warn('Storage orphan cleanup warning:', error.message || error);
+    }
+  } catch (err) {
+    console.warn('Storage orphan cleanup exception:', err);
+  }
+}
+
+const safeAttachmentUrlSchema = z
+  .string()
+  .optional()
+  .nullable()
+  .refine((val) => isSafeAttachmentValue(val), {
+    message: 'URL de anexo inválida. Utilize apenas endereços https:// válidos.'
+  });
+
+const safeSingleUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine((val) => isSafeHttpUrl(val), {
+    message: 'URL inválida. Utilize apenas endereços https:// válidos.'
+  });
+
 const transactionCreateSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data inválida (use YYYY-MM-DD)'),
   time: z.string().optional().nullable(),
@@ -249,7 +403,7 @@ const transactionCreateSchema = z.object({
   category_id: z.string().trim().min(1, 'Categoria obrigatória'),
   account: z.enum(['Corrente', 'Poupança']).optional().default('Corrente'),
   observation: z.string().max(1000).optional().nullable(),
-  attachment_url: z.string().optional().nullable(),
+  attachment_url: safeAttachmentUrlSchema,
   status: z.enum(['pending', 'completed']).optional(),
   organization_id: z.string().optional().nullable()
 });
@@ -381,7 +535,7 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
     const token = signAuthToken(user);
     setAuthCookie(res, token);
 
-    res.json({ success: true, token, user: safeUser });
+    res.json({ success: true, user: safeUser });
   } catch (error: any) {
     console.error('Login error:', error);
     res.status(500).json({ error: 'Erro interno ao autenticar.' });
@@ -682,6 +836,16 @@ async function handleUpdateTransaction(req: AuthenticatedRequest, res: Response,
       return res.status(400).json({ error: 'Nenhum campo válido informado para atualização.' });
     }
 
+    let previousAttachmentUrl: string | null = null;
+    if (v.attachment_url !== undefined) {
+      const { data: prevTx } = await supabase
+        .from('transactions')
+        .select('attachment_url')
+        .eq('id', id)
+        .maybeSingle();
+      previousAttachmentUrl = prevTx?.attachment_url ?? null;
+    }
+
     const { data, error } = await supabase
       .from('transactions')
       .update(updatePayload)
@@ -689,6 +853,22 @@ async function handleUpdateTransaction(req: AuthenticatedRequest, res: Response,
       .select()
       .single();
     if (error) throw error;
+
+    if (v.attachment_url !== undefined && previousAttachmentUrl) {
+      const prevPaths = extractStoragePathsFromValue(previousAttachmentUrl);
+      const nextPaths = new Set(extractStoragePathsFromValue(updatePayload.attachment_url));
+      const removedPaths = prevPaths.filter((p) => !nextPaths.has(p));
+      if (removedPaths.length > 0) {
+        const { data: linkedOffering } = await supabase
+          .from('worship_offerings')
+          .select('id')
+          .eq('transaction_id', id)
+          .maybeSingle();
+        if (!linkedOffering) {
+          await cleanupStoragePaths(removedPaths);
+        }
+      }
+    }
 
     const authUser = req.authUser!;
     await logAction(
@@ -717,11 +897,27 @@ app.delete("/api/transactions/:id", requireAuth, requireRole('admin', 'treasurer
     const { id } = req.params;
     const authUser = req.authUser!;
 
+    const { data: existingTx } = await supabase
+      .from('transactions')
+      .select('attachment_url')
+      .eq('id', id)
+      .maybeSingle();
+
+    const { data: linkedOffering } = await supabase
+      .from('worship_offerings')
+      .select('id')
+      .eq('transaction_id', id)
+      .maybeSingle();
+
     const { error } = await supabase
       .from('transactions')
       .delete()
       .eq('id', id);
     if (error) throw error;
+
+    if (existingTx?.attachment_url && !linkedOffering) {
+      await cleanupStoragePaths(extractStoragePathsFromValue(existingTx.attachment_url));
+    }
 
     await logAction(
       authUser.email,
@@ -1259,15 +1455,19 @@ async function fetchDeductionsMap(): Promise<Record<string, Array<{
 
 function parseNullableNumeric(val: string | undefined): number | null {
   if (!val || val.trim() === '') return null;
-  const num = Number(val.replace(',', '.'));
+  const cleaned = val.trim().replace(/[R$\s]/g, '');
+  const normalized = cleaned.includes(',')
+    ? cleaned.replace(/\./g, '').replace(',', '.')
+    : cleaned;
+  const num = Number(normalized);
   return Number.isFinite(num) ? Number(num.toFixed(2)) : null;
 }
 
 const reconciliationSchema = z.object({
   correnteValue: z.string().optional().default(''),
   poupancaValue: z.string().optional().default(''),
-  correnteUrl: z.string().optional().default(''),
-  poupancaUrl: z.string().optional().default('')
+  correnteUrl: safeSingleUrlSchema.optional().default(''),
+  poupancaUrl: safeSingleUrlSchema.optional().default('')
 });
 
 app.put("/api/reconciliations/:year/:month", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
@@ -2257,8 +2457,8 @@ const worshipOfferingPayloadSchema = z.object({
   account: z.enum(['Corrente', 'Poupança']).default('Corrente'),
   counted_by: z.string().trim().max(240).optional().nullable(),
   notes: z.string().trim().max(600).optional().nullable(),
-  envelope_urls: z.array(z.string().trim().min(1).max(2048)).max(20).default([]),
-  receipt_urls: z.array(z.string().trim().min(1).max(2048)).max(20).default([]),
+  envelope_urls: z.array(safeSingleUrlSchema.refine((u) => u.length > 0, 'URL de envelope vazia')).max(20).default([]),
+  receipt_urls: z.array(safeSingleUrlSchema.refine((u) => u.length > 0, 'URL de comprovante vazia')).max(20).default([]),
   transaction_id: z.string().trim().optional().nullable(),
   createTransaction: z.boolean().optional().default(false),
   category_id: z.string().trim().optional().nullable()
@@ -2425,18 +2625,16 @@ app.put("/api/worship-offerings/:id", requireAuth, requireRole('admin', 'treasur
     let finalTransactionId = v.transaction_id;
     let createdTransaction: any = null;
 
-    // Idempotência: verifica se esta oferta já possui lançamento vinculado antes de criar outro
-    let existingOfferingTxId: string | null = null;
-    if (v.createTransaction) {
-      const { data: exOff } = await supabase
-        .from('worship_offerings')
-        .select('transaction_id')
-        .eq('id', id)
-        .maybeSingle();
-      existingOfferingTxId = exOff?.transaction_id || null;
-      if (existingOfferingTxId) {
-        finalTransactionId = existingOfferingTxId;
-      }
+    // Busca registro atual para idempotência e limpeza de anexos removidos do Storage
+    const { data: exOff } = await supabase
+      .from('worship_offerings')
+      .select('transaction_id, envelope_urls, receipt_urls')
+      .eq('id', id)
+      .maybeSingle();
+
+    const existingOfferingTxId: string | null = exOff?.transaction_id || null;
+    if (v.createTransaction && existingOfferingTxId) {
+      finalTransactionId = existingOfferingTxId;
     }
 
     if (v.createTransaction && !existingOfferingTxId) {
@@ -2512,6 +2710,21 @@ app.put("/api/worship-offerings/:id", requireAuth, requireRole('admin', 'treasur
       throw error;
     }
 
+    if (exOff && (v.envelope_urls !== undefined || v.receipt_urls !== undefined)) {
+      const prevPaths = [
+        ...extractStoragePathsFromValue(Array.isArray(exOff.envelope_urls) ? exOff.envelope_urls : []),
+        ...extractStoragePathsFromValue(Array.isArray(exOff.receipt_urls) ? exOff.receipt_urls : []),
+      ];
+      const nextPaths = new Set([
+        ...extractStoragePathsFromValue(Array.isArray(saved?.envelope_urls) ? saved.envelope_urls : []),
+        ...extractStoragePathsFromValue(Array.isArray(saved?.receipt_urls) ? saved.receipt_urls : []),
+      ]);
+      const removedPaths = prevPaths.filter((p) => !nextPaths.has(p));
+      if (removedPaths.length > 0 && !saved?.transaction_id) {
+        await cleanupStoragePaths(removedPaths);
+      }
+    }
+
     await logAction(
       authUser.email,
       'Atualizou Oferta de Culto',
@@ -2528,6 +2741,12 @@ app.put("/api/worship-offerings/:id", requireAuth, requireRole('admin', 'treasur
 app.delete("/api/worship-offerings/:id", requireAuth, requireRole('admin', 'treasurer'), async (req: AuthenticatedRequest, res) => {
   try {
     const id = String(req.params.id || '').trim();
+    const { data: existingOffering } = await supabase
+      .from('worship_offerings')
+      .select('envelope_urls, receipt_urls, transaction_id')
+      .eq('id', id)
+      .maybeSingle();
+
     const { error } = await supabase
       .from('worship_offerings')
       .delete()
@@ -2538,6 +2757,14 @@ app.delete("/api/worship-offerings/:id", requireAuth, requireRole('admin', 'trea
       await writeSettingsJsonArray('worship_offerings_fallback', existing.filter((it) => it.id !== id));
     } else if (error) {
       throw error;
+    }
+
+    if (existingOffering && !existingOffering.transaction_id) {
+      const paths = [
+        ...extractStoragePathsFromValue(Array.isArray(existingOffering.envelope_urls) ? existingOffering.envelope_urls : []),
+        ...extractStoragePathsFromValue(Array.isArray(existingOffering.receipt_urls) ? existingOffering.receipt_urls : []),
+      ];
+      await cleanupStoragePaths(paths);
     }
 
     const authUser = req.authUser!;

@@ -20,6 +20,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { apiService } from '../services/apiService';
 import { formatCurrency, formatDate, cn, parseAmount } from '../lib/utils';
 import { getMonthDateRange, isZeroAmount, sumSignedTransactions } from '../domain/finance';
+import { useConfirm } from '../components/ConfirmDialog';
 import { toast } from 'sonner';
 
 const parseAttachments = (url?: string): string[] => {
@@ -34,6 +35,7 @@ const parseAttachments = (url?: string): string[] => {
 
 export const Reconciliation: React.FC = () => {
   const { profile, canEdit } = useAuth();
+  const confirm = useConfirm();
   const [loading, setLoading] = useState(true);
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth());
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
@@ -127,7 +129,13 @@ export const Reconciliation: React.FC = () => {
     const diffCorrenteVal = Math.abs(systemStats.correnteTotal - valCorrente);
     const diffPoupancaVal = Math.abs(systemStats.poupancaTotal - valPoupanca);
     if (diffCorrenteVal > 0.01 || diffPoupancaVal > 0.01) {
-      if (!window.confirm('Os valores informados não batem com o saldo do sistema. Deseja aprovar mesmo assim com divergência?')) return;
+      const ok = await confirm({
+        title: 'Aprovar conferência com divergência',
+        description: 'Os valores informados não batem com o saldo do sistema. Deseja aprovar mesmo assim com divergência?',
+        confirmLabel: 'Aprovar mesmo assim',
+        variant: 'warning',
+      });
+      if (!ok) return;
     }
     setIsSubmitting(true);
     try {

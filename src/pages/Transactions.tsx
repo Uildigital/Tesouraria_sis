@@ -38,6 +38,7 @@ import { Transaction, Category, TransactionStatus } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import { ImportStatementModal } from '../components/ImportStatementModal';
+import { useConfirm } from '../components/ConfirmDialog';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 
 function getLocalTodayIso(): string {
@@ -71,6 +72,7 @@ const parseAttachments = (url?: string): string[] => {
 
 export const Transactions: React.FC = () => {
   const { profile, canEdit } = useAuth();
+  const confirm = useConfirm();
   const [searchParams, setSearchParams] = useSearchParams();
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -121,7 +123,13 @@ export const Transactions: React.FC = () => {
       toast.error('Perfil de conferente possui permissão apenas de visualização.');
       return;
     }
-    if (!window.confirm('Tem certeza que deseja excluir este lançamento?')) return;
+    const ok = await confirm({
+      title: 'Excluir lançamento',
+      description: 'Tem certeza que deseja excluir este lançamento? Se houver comprovante exclusivo vinculado, ele também será removido.',
+      confirmLabel: 'Excluir lançamento',
+      variant: 'danger',
+    });
+    if (!ok) return;
     
     try {
       const res = await apiService.deleteTransaction(id);

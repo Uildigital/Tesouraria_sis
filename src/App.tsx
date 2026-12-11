@@ -6,6 +6,7 @@ import { SettingsProvider } from './contexts/SettingsContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { Layout } from './components/Layout';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ConfirmProvider } from './components/ConfirmDialog';
 import { Login } from './pages/Login';
 import { Toaster } from 'sonner';
 
@@ -29,7 +30,8 @@ export default function App() {
     <ErrorBoundary>
       <AuthProvider>
         <SettingsProvider>
-          <Router>
+          <ConfirmProvider>
+            <Router>
             <Toaster position="top-right" richColors closeButton />
             <Suspense fallback={<PageLoader />}>
               <Routes>
@@ -53,6 +55,7 @@ export default function App() {
               </Routes>
             </Suspense>
           </Router>
+          </ConfirmProvider>
         </SettingsProvider>
       </AuthProvider>
     </ErrorBoundary>

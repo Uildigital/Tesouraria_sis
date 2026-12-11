@@ -4,9 +4,11 @@ import { Category, TransactionType } from '../types';
 import { useCategories } from '../hooks/useCategories';
 import { CategoryForm } from './categories/CategoryForm';
 import { CategoryList } from './categories/CategoryList';
+import { useConfirm } from './ConfirmDialog';
 
 export const CategoryManager: React.FC = () => {
   const { profile, canEdit } = useAuth();
+  const confirm = useConfirm();
   const {
     categories,
     isLoading,
@@ -40,14 +42,26 @@ export const CategoryManager: React.FC = () => {
   }, [saveCategory, profile]);
 
   const handleDelete = useCallback(async (id: string) => {
-    if (!confirm('Tem certeza que deseja excluir esta categoria? Subcategorias também podem ser afetadas.')) return;
+    const ok = await confirm({
+      title: 'Excluir categoria',
+      description: 'Tem certeza que deseja excluir esta categoria? Subcategorias também podem ser afetadas.',
+      confirmLabel: 'Excluir',
+      variant: 'danger',
+    });
+    if (!ok) return;
     await deleteCategory(id);
-  }, [deleteCategory]);
+  }, [confirm, deleteCategory]);
 
   const handleClearAll = useCallback(async () => {
-    if (!confirm('PERIGO: Isso excluirá TODAS as suas categorias atuais. Esta ação não pode ser desfeita. Deseja continuar?')) return;
+    const ok = await confirm({
+      title: 'Excluir todas as categorias',
+      description: 'PERIGO: Isso excluirá TODAS as suas categorias atuais. Esta ação não pode ser desfeita. Deseja continuar?',
+      confirmLabel: 'Excluir tudo',
+      variant: 'danger',
+    });
+    if (!ok) return;
     await clearAll();
-  }, [clearAll]);
+  }, [confirm, clearAll]);
 
   const handleCreateParent = useCallback(async (name: string, type: TransactionType): Promise<string | null> => {
     return await createCategoryAndGetId({
@@ -59,7 +73,13 @@ export const CategoryManager: React.FC = () => {
   }, [createCategoryAndGetId, profile]);
 
   const handleImportPremium = useCallback(async () => {
-    if (!confirm('ATENÇÃO: Isso criará a estrutura hierárquica solicitada. Deseja continuar?')) return;
+    const ok = await confirm({
+      title: 'Importar estrutura de categorias',
+      description: 'ATENÇÃO: Isso criará a estrutura hierárquica padrão. Deseja continuar?',
+      confirmLabel: 'Importar estrutura',
+      variant: 'warning',
+    });
+    if (!ok) return;
     
     const structure = [
       { 

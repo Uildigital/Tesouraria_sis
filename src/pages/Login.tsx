@@ -29,9 +29,9 @@ export const Login: React.FC = () => {
     try {
       const normalizedEmail = email.toLowerCase().trim();
       const res = await apiService.login({ email: normalizedEmail, password });
-      if (res.success && res.token) {
+      if (res.success && res.user) {
         toast.success('Login realizado com sucesso!');
-        signIn(res.user, res.token);
+        signIn(res.user);
         navigate('/');
       } else {
         throw new Error('Resposta de autenticação incompleta.');

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useConfirm } from '../components/ConfirmDialog';
 import {
   Mail,
   Plus,
@@ -106,6 +107,7 @@ interface LightboxState {
 export const WorshipOfferings: React.FC = () => {
   const { profile } = useAuth();
   const navigate = useNavigate();
+  const confirm = useConfirm();
   const canEdit = profile?.role === 'admin' || profile?.role === 'treasurer';
 
   const now = useMemo(() => new Date(), []);
@@ -469,7 +471,13 @@ export const WorshipOfferings: React.FC = () => {
     const msg = off.transaction_id
       ? `Deseja excluir o registro "${off.service_name} (${formatDate(off.service_date)})"?\n\nObs.: O lançamento já existente na aba Lançamentos NÃO será apagado.`
       : `Deseja excluir o registro "${off.service_name} (${formatDate(off.service_date)})"?`;
-    if (!window.confirm(msg)) return;
+    const ok = await confirm({
+      title: 'Excluir oferta de culto',
+      description: msg,
+      confirmLabel: 'Excluir registro',
+      variant: 'danger',
+    });
+    if (!ok) return;
 
     try {
       await apiService.deleteWorshipOffering(off.id);

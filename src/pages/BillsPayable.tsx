@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useConfirm } from '../components/ConfirmDialog';
 import {
   CalendarCheck2,
   ChevronLeft,
@@ -99,6 +100,7 @@ type PayMode = 'create_tx' | 'link_tx' | 'checklist_only';
 export const BillsPayable: React.FC = () => {
   const { profile } = useAuth();
   const navigate = useNavigate();
+  const confirm = useConfirm();
   const canEdit = profile?.role === 'admin' || profile?.role === 'treasurer';
 
   const now = useMemo(() => new Date(), []);
@@ -526,7 +528,13 @@ export const BillsPayable: React.FC = () => {
   };
 
   const handleDeleteRecurring = async (rec: RecurringBill) => {
-    if (!window.confirm(`Deseja excluir a conta fixa "${rec.title}"? Os meses já pagos continuarão preservados no histórico.`)) {
+    const ok = await confirm({
+      title: 'Excluir conta fixa',
+      description: `Deseja excluir a conta fixa "${rec.title}"? Os meses já pagos continuarão preservados no histórico.`,
+      confirmLabel: 'Excluir conta fixa',
+      variant: 'danger',
+    });
+    if (!ok) {
       return;
     }
     try {
@@ -868,14 +876,14 @@ export const BillsPayable: React.FC = () => {
   };
 
   const handleChangeBillStatus = async (row: UnifiedBillRow, newStatus: BillStatus) => {
-    if (
-      newStatus === 'pending' &&
-      row.transaction_id &&
-      !window.confirm(
-        `Reabrir "${row.title}" para Pendente?\n\nObs.: O lançamento já existente na aba Lançamentos NÃO será apagado automaticamente.`
-      )
-    ) {
-      return;
+    if (newStatus === 'pending' && row.transaction_id) {
+      const ok = await confirm({
+        title: 'Reabrir conta para Pendente',
+        description: `Reabrir "${row.title}" para Pendente?\n\nObs.: O lançamento já existente na aba Lançamentos NÃO será apagado automaticamente.`,
+        confirmLabel: 'Reabrir conta',
+        variant: 'warning',
+      });
+      if (!ok) return;
     }
     setSubmitting(true);
     try {
@@ -910,7 +918,13 @@ export const BillsPayable: React.FC = () => {
 
   const handleDeleteAdHoc = async (row: UnifiedBillRow) => {
     if (!row.monthlyItemId) return;
-    if (!window.confirm(`Remover a conta avulsa "${row.title}" deste mês?`)) return;
+    const ok = await confirm({
+      title: 'Remover conta avulsa',
+      description: `Remover a conta avulsa "${row.title}" deste mês?`,
+      confirmLabel: 'Remover',
+      variant: 'danger',
+    });
+    if (!ok) return;
     try {
       await apiService.deleteMonthlyBill(row.monthlyItemId);
       toast.success('Conta avulsa removida.');

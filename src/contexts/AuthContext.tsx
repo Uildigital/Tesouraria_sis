@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Profile } from '../types';
-import { apiService, TOKEN_STORAGE_KEY, USER_STORAGE_KEY } from '../services/apiService';
+import { apiService, LEGACY_TOKEN_STORAGE_KEY, USER_STORAGE_KEY } from '../services/apiService';
 import { toast } from 'sonner';
 
 interface AuthContextType {
@@ -10,7 +10,7 @@ interface AuthContextType {
   loading: boolean;
   canEdit: boolean;
   signOut: () => Promise<void>;
-  signIn: (user: any, token?: string) => void;
+  signIn: (user: any) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -35,8 +35,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const canEdit = profile?.role === 'admin' || profile?.role === 'treasurer';
 
   const clearLocalAuth = () => {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    localStorage.removeItem(USER_STORAGE_KEY);
+    try {
+      localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+      localStorage.removeItem(USER_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    apiService.clearCache();
     setSession(null);
     setUser(null);
     setProfile(null);
@@ -46,30 +51,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let isMounted = true;
 
     const restoreSession = async () => {
-      const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
-      const savedUser = localStorage.getItem(USER_STORAGE_KEY);
+      // Remove qualquer JWT legado do localStorage (autenticação agora é 100% via cookie HttpOnly)
+      try {
+        localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
 
-      if (!savedToken || !savedUser) {
-        clearLocalAuth();
-        if (isMounted) setLoading(false);
-        return;
+      const savedUser = (() => {
+        try {
+          return localStorage.getItem(USER_STORAGE_KEY);
+        } catch {
+          return null;
+        }
+      })();
+
+      if (savedUser) {
+        try {
+          const userData = JSON.parse(savedUser);
+          if (isMounted && userData?.id) {
+            setSession({ user: userData });
+            setUser(userData);
+            setProfile(mapUserToProfile(userData));
+          }
+        } catch {
+          // ignore malformed cache
+        }
       }
 
       try {
-        const userData = JSON.parse(savedUser);
-        if (isMounted) {
-          setSession({ user: userData, token: savedToken });
-          setUser(userData);
-          setProfile(mapUserToProfile(userData));
-        }
-
-        // Sincroniza papel e validade da sessão diretamente com o servidor
+        // Valida a sessão diretamente pelo cookie HttpOnly no servidor
         const me = await apiService.getMe();
         if (isMounted && me?.user) {
-          localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(me.user));
-          setSession({ user: me.user, token: savedToken });
+          try {
+            localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(me.user));
+          } catch {
+            // ignore
+          }
+          setSession({ user: me.user });
           setUser(me.user);
           setProfile(mapUserToProfile(me.user));
+        } else if (isMounted) {
+          clearLocalAuth();
         }
       } catch {
         if (isMounted) clearLocalAuth();
@@ -92,12 +115,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const signIn = (userData: any, token?: string) => {
-    if (token) {
-      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  const signIn = (userData: any) => {
+    try {
+      localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(userData));
+    } catch {
+      // ignore
     }
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(userData));
-    setSession({ user: userData, token: token || localStorage.getItem(TOKEN_STORAGE_KEY) });
+    apiService.clearCache();
+    setSession({ user: userData });
     setUser(userData);
     setProfile(mapUserToProfile(userData));
   };

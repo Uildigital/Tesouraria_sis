@@ -21,6 +21,7 @@ import { CategoryManager } from '../components/CategoryManager';
 import { AuditLogs } from '../components/AuditLogs';
 import { apiService } from '../services/apiService';
 import { formatIsoDateParts } from '../domain/finance';
+import { useConfirm } from '../components/ConfirmDialog';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '../lib/utils';
 import { toast } from 'sonner';
@@ -29,6 +30,7 @@ type SettingsView = 'menu' | 'org' | 'cats' | 'audit' | 'integrations';
 
 export const Settings: React.FC = () => {
   const { profile } = useAuth();
+  const confirm = useConfirm();
   const { settings, updateSettings: saveGlobalSettings } = useSettings();
   const [activeView, setActiveView] = useState<SettingsView>('menu');
   const [isSaving, setIsSaving] = useState(false);
@@ -100,7 +102,13 @@ export const Settings: React.FC = () => {
   };
 
   const handleResetCategories = async () => {
-    if (!window.confirm('Isso irá apagar todas as categorias atuais e criar a nova estrutura hierárquica. Deseja continuar?')) return;
+    const ok = await confirm({
+      title: 'Redefinir estrutura de categorias',
+      description: 'Isso irá apagar todas as categorias atuais e criar a nova estrutura hierárquica. Deseja continuar?',
+      confirmLabel: 'Redefinir categorias',
+      variant: 'danger',
+    });
+    if (!ok) return;
     
     setIsSaving(true);
     try {
